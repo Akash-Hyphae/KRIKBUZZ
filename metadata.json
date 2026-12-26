@@ -1,0 +1,6 @@
+{
+  "name": "KRIKBUZZ LIVE",
+  "description": "Real-time Test cricket match centre with ordered Socket.IO delivery replay, over predictions, fan chat moderation, grounded AI cricket analysis, Match DNA analytics, and offline PWA scorecard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
