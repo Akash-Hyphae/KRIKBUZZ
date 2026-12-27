@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { ApiStatusBanner } from '../components/ApiStatusBanner.tsx';
+import { MatchSearchPanel } from '../components/MatchSearchPanel.tsx';
 import { RealMatchCard } from '../components/RealMatchCard.tsx';
+import { SportScoreAttribution } from '../components/SportScoreAttribution.tsx';
 import { useMatchStore } from '../store/useMatchStore.ts';
 type FilterValue = 'ALL' | 'TEST' | 'ODI' | 'T20I' | 'T20' | 'WOMEN';
 
@@ -83,16 +85,21 @@ export const RealMatchesListPage: React.FC<{
           <p className="text-sm text-[#777C76]">{meta.subtitle}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void syncRealData()}
-          disabled={syncingReal}
-          className="h-9 px-3.5 border border-[#DCD6C8] bg-[#FFFFFF] hover:border-[#173F32] text-[#202923] text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${syncingReal ? 'animate-spin' : ''}`} />
-          {syncingReal ? 'Syncing...' : 'Retry Sync'}
-        </button>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <SportScoreAttribution />
+          <button
+            type="button"
+            onClick={() => void syncRealData()}
+            disabled={syncingReal}
+            className="h-9 px-3.5 border border-[#DCD6C8] bg-[#FFFFFF] hover:border-[#173F32] text-[#202923] text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingReal ? 'animate-spin' : ''}`} />
+            {syncingReal ? 'Syncing...' : 'Retry Sync'}
+          </button>
+        </div>
       </header>
+
+      <MatchSearchPanel onSelectMatch={(id) => navigate('match', id)} />
 
       {apiStatus && apiStatus.status !== 'ok' && (
         <ApiStatusBanner

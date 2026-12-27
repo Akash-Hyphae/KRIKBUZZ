@@ -138,7 +138,7 @@ export const PredictAndLeaderboard: React.FC<PredictAndLeaderboardProps> = ({
           method: 'POST',
           body: JSON.stringify({
             innings: match.currentInnings,
-            overNumber: nextOpenOver,
+            over: nextOpenOver,
             bucket,
           }),
         },

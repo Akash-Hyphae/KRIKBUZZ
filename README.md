@@ -22,8 +22,10 @@ Real-time Test cricket match centre built with React 19, Vite, Tailwind CSS v4, 
 - **G1 · PWA Offline Scorecard & Wicket Notifications:** Installable Web App Manifest + icons, `virtual:pwa-register` auto-update service worker, Workbox `NetworkFirst` runtime caching for match snapshots/innings/players/analytics, `localStorage` offline scorecard cache, offline/reconnecting indicators, and opt-in browser/PWA **Wicket Alerts** via `ServiceWorkerRegistration.showNotification` (with `Notification` fallback + in-app toast banner).
 
 ### Real-World Live Cricket Platform & Isolated Demo Arena
-- **CricketData.org (CricAPI v1) Ingestion:** Backend polling pipeline (`server/services/cricketApiProvider.ts`, `server/services/ingestionService.ts`) using server-side `CRICKET_API_KEY` and `CRICKET_API_BASE_URL`. Syncs live, upcoming, completed, and series data into MongoDB/local storage with adaptive cadence, exponential backoff, rate-limit detection, and `externalBallId` deduplication. **API keys are never sent to the frontend.**
-- **Strict Real vs Simulation Isolation:** The main homepage (`/`) and real-world views (`/live`, `/upcoming`, `/results`, `/series`, `/analytics`, `/match/:id`) display **only verified provider records**. When no match is live, `/` distinguishes missing API key / rate limit / outage from genuine absence of live cricket.
+- **SportScore Primary + CricketData Fallback (`server/services/cricket/`):** Uses **SportScore** (`https://sportscore.com/api/v1`, `User-Agent: KrikbuzzLive/1.0`, **no API key required**) as the primary real-world cricket data provider, retaining **CricketData.org** (`CRICKET_API_KEY`) strictly as a quota-guarded fallback. Modular services: `sportScoreProvider.ts`, `cricketDataProvider.ts`, `cricketProviderManager.ts`, `matchNormalizer.ts`, `cricketCacheService.ts` (Redis + memory tiered TTL cache & singleflight coalescing), and `cricketQuotaManager.ts` (shared daily budget counters, adaptive polling, HTTP 429 `Retry-After` handling, and circuit breaker). Every SportScore view includes clickable **Powered by SportScore** attribution.
+- **Endpoints Added:** `GET /api/matches/search?q=...`, `GET /api/teams/:slug?limit=5`, `GET /api/admin/providers`, `PATCH /api/admin/providers/config`, and `POST /api/admin/providers/sync` (admin RBAC enforced).
+- **SportScore Env Vars:** `SPORTSCORE_BASE_URL`, `SPORTSCORE_USER_AGENT`, `SPORTSCORE_POLL_LIVE_MS` (60000), `SPORTSCORE_POLL_MATCH_MS` (30000), `SPORTSCORE_POLL_IDLE_MS` (900000), `SPORTSCORE_DAILY_BUDGET` (8000), `CRICKET_PRIMARY_PROVIDER` (`sportscore`), `CRICKET_FALLBACK_PROVIDER` (`cricketdata`).
+- **Strict Real vs Simulation Isolation:** The main homepage (`/`) and real-world views (`/live`, `/upcoming`, `/results`, `/series`, `/analytics`, `/match/:id`) display **only verified provider records**. When healthy with zero live fixtures, the UI displays `"No Live Matches Right Now"`. When ball-by-ball deliveries are unavailable, real matches display verified innings scores/scorecards plus `"Ball-by-ball data is unavailable for this match."` and never synthesize fake balls, commentary, or predictions.
 - **Isolated Demo Arena (`/demo`):** Keeps the mandatory continuous `demo` cricket simulator accessible with a permanent simulation disclaimer and distinct `SIMULATION` badge (never `LIVE`), completely separated from real-world match views. Still discoverable via `GET /api/matches` with `source: "simulation"` for automated evaluation.
 - **Accurate 10-Status Classification:** `LIVE`, `UPCOMING`, `COMPLETED`, `DELAYED`, `ABANDONED`, `CANCELLED`, `INNINGS BREAK`, `STUMPS`, `LUNCH BREAK`, `TEA BREAK` (never marks a match live merely because start time passed).
 - **Native WebSocket `/ws` + Socket.IO Coexistence:** Serves standard RFC 6455 WebSocket connections at `/ws?matchId=<id>&since=<seq>` emitting `{ type: "ball", seq: <int>, ... }` with replay-before-live barriers and heartbeats, coexisting cleanly alongside Socket.IO on the same `/ws` upgrade handler.
@@ -422,3 +424,39 @@ NODE_ENV=production REQUIRE_MONGODB=true npm start
 5. **Thundering-Herd Protection:** Jittered client reconnect backoff (`useMatchSocket.ts`), bounded replay batches (500/batch), and CDN caching for static assets, PWA shell, and public scorecard snapshots.
 6. **Non-Blocking AI & Moderation:** Run ball commentary asynchronously off the delivery critical path with strict token/timeout caps; apply rate limiting at the API gateway/Redis layer (`5 msg / 10s` per user) before hitting moderation.
 7. **Observability:** Export `/api/health` counters (`connectedSockets`, `replayingSockets`, `totalDuplicatesSuppressed`, `aiTelemetry`, `redisAdapter`) to Prometheus/Grafana and alert on replay queue lag or elevated AI fallback rates.
+
+---
+
+## 16. Bonus Features (Voice Ask, Background Web Push, Offline PWA)
+
+### Voice Ask the Match & Voice Output
+- Uses the browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) in `src/hooks/useVoiceAsk.ts` and `src/components/AnalystPanel.tsx` with English (`en-IN`, `en-US`) and Hindi (`hi-IN`).
+- Recognized text populates the editable question input before submitting to the existing `POST /api/matches/:id/ask` endpoint.
+- No raw microphone audio is recorded or persisted.
+- Optional answer playback uses `window.speechSynthesis` (play, pause/resume, stop, replay, `0.75x–1.5x` speed, English/Hindi voice picker) and never auto-plays without explicit user action.
+
+### Genuine Background Web Push (VAPID)
+Generate a VAPID key pair once and store it in your server environment (never expose `VAPID_PRIVATE_KEY` to the frontend):
+```bash
+npx web-push generate-vapid-keys
+```
+Environment variables:
+- `VAPID_PUBLIC_KEY` — served safely to the client via `GET /api/push/vapid-public-key`.
+- `VAPID_PRIVATE_KEY` — server-only signing key.
+- `VAPID_SUBJECT` — contact mailto/URL (default: `mailto:alerts@krikbuzz.live`).
+
+Web Push endpoints:
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/push/vapid-public-key` | Returns `{ configured, publicKey, subject }` (never private key). |
+| `GET` | `/api/push/status?endpoint=...` | Returns current subscription state and notification preferences. |
+| `POST` | `/api/push/subscribe` | Registers a browser `PushSubscription` (`isDemoEnabled` defaults to `false`). |
+| `PATCH` | `/api/push/preferences` | Updates `followedMatches`, `isDemoEnabled`, and event toggles (`wickets`, `matchStart`, `inningsComplete`, `matchResult`). |
+| `POST` | `/api/push/unsubscribe` | Deletes the push subscription record. |
+
+Demo Arena push alerts are disabled by default and explicitly prefixed with `"Demo Arena — Simulated Wicket"`. Delivery is queued asynchronously, deduplicated by `(matchId, eventKey, endpoint)`, and automatically prunes expired `404`/`410` subscriptions.
+
+### Offline PWA Scorecard
+- Service Worker is generated via `vite-plugin-pwa` (Workbox) and imports `/push-sw.js` for background `push` and `notificationclick` handling.
+- Runtime caching strictly matches same-origin public `GET` match/scorecard/metadata routes without an `Authorization` header (explicitly excluding `/api/auth`, `/api/admin`, `/api/push`, `/api/health`, `/chat`, `/predictions`, `/ask`, `/analyst`, `/summary`, `/notifications`, `/simulate`, and `/leaderboard`).
+- Previously viewed scorecards and sync timestamps are saved via `src/lib/offlineCache.ts` for offline viewing with the banner: `"You are offline. Showing the last synchronized scorecard."`. Predictions, chat, and sync actions are disabled while offline and stale predictions are never auto-submitted on reconnect.

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { apiRequest } from '../lib/api.ts';
+import { loadCachedScorecard, saveCachedScorecard } from '../lib/offlineCache.ts';
 import type { SocketConnectionState } from '../hooks/useMatchSocket.ts';
 import type {
   BallEvent,
@@ -24,7 +25,6 @@ import type {
   WicketAlertPayload,
 } from '../types.ts';
 
-const OFFLINE_CACHE_KEY = 'krikbuzz_offline_snapshot_v3';
 const REAL_OVERVIEW_CACHE_KEY = 'krikbuzz_real_overview_v1';
 const PINNED_SEQS_KEY = 'krikbuzz_pinned_deliveries_v1';
 
@@ -129,6 +129,7 @@ interface MatchStoreState {
   playersLoading: boolean;
   notificationsLoading: boolean;
   isOfflineCached: boolean;
+  offlineSyncedAt: string | null;
   connectionState: SocketConnectionState;
   lastSeq: number;
   replayedCount: number;
@@ -180,15 +181,22 @@ interface MatchStoreState {
   // Synchronous WebSocket state patchers
   applyBallOrdered: (ball: BallEvent) => void;
   applyScoreUpdate: (payload: {
-    latestSeq: number;
-    currentInnings: InningsSummary;
-    striker: string;
-    nonStriker: string;
-    currentBowler: string;
-    currentOverNumber: number;
-    currentOverStarted: boolean;
-    day: number;
-    session: 'Morning' | 'Afternoon' | 'Evening';
+    source?: 'snapshot' | 'ball';
+    latestSeq?: number;
+    currentInnings?: InningsSummary;
+    striker?: string;
+    nonStriker?: string;
+    currentBowler?: string;
+    currentOverNumber?: number;
+    currentOverStarted?: boolean;
+    day?: number;
+    session?: 'Morning' | 'Afternoon' | 'Evening';
+    status?: 'live' | 'completed' | 'upcoming';
+    detailedStatus?: import('../types.ts').MatchDetailedStatus;
+    rawStatusText?: string;
+    resultText?: string | null;
+    providerScores?: import('../types.ts').ProviderScoreItem[];
+    lastSyncedAt?: string | null;
   }) => void;
   applyCommentaryUpdate: (payload: {
     seq: number;
@@ -244,6 +252,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => ({
   playersLoading: false,
   notificationsLoading: false,
   isOfflineCached: false,
+  offlineSyncedAt: null,
   connectionState: 'offline',
   lastSeq: 0,
   replayedCount: 0,
@@ -449,25 +458,24 @@ export const useMatchStore = create<MatchStoreState>((set, get) => ({
         apiRequest<HealthResponse>('/api/health').catch(() => null),
       ]);
 
+      const resolvedInnings =
+        inningsRes.innings.length > 0
+          ? inningsRes.innings
+          : snapRes.match.inningsHistory || [];
+      const savedEntry = saveCachedScorecard(matchId, snapRes, resolvedInnings);
+
       set({
         snapshot: snapRes,
-        allInnings:
-          inningsRes.innings.length > 0
-            ? inningsRes.innings
-            : snapRes.match.inningsHistory || [],
+        allInnings: resolvedInnings,
         balls: snapRes.recentBalls,
         messages: chatRes.messages,
         leaderboard: lbRes.leaderboard,
         ...(healthRes ? { health: healthRes } : {}),
         lastSeq: snapRes.match.latestSeq,
+        offlineSyncedAt: savedEntry?.syncedAt || snapRes.match.lastSyncedAt || new Date().toISOString(),
+        isOfflineCached: false,
         loading: false,
       });
-
-      try {
-        localStorage.setItem(`${OFFLINE_CACHE_KEY}:${matchId}`, JSON.stringify(snapRes));
-      } catch {
-        // ignore quota errors
-      }
 
       if (get().authToken) {
         void get().loadUserPredictions(matchId);
@@ -476,21 +484,18 @@ export const useMatchStore = create<MatchStoreState>((set, get) => ({
       void get().loadPlayers(matchId);
       void get().loadNotifications(matchId);
     } catch (err) {
-      try {
-        const cached = localStorage.getItem(`${OFFLINE_CACHE_KEY}:${matchId}`);
-        if (cached) {
-          const parsed = JSON.parse(cached) as MatchSnapshotResponse;
-          set({
-            snapshot: parsed,
-            balls: parsed.recentBalls,
-            loadError: null,
-            isOfflineCached: true,
-            loading: false,
-          });
-          return;
-        }
-      } catch {
-        // fall through
+      const cached = loadCachedScorecard(matchId);
+      if (cached) {
+        set({
+          snapshot: cached.snapshot,
+          allInnings: cached.allInnings,
+          balls: cached.snapshot.recentBalls,
+          loadError: null,
+          isOfflineCached: true,
+          offlineSyncedAt: cached.syncedAt,
+          loading: false,
+        });
+        return;
       }
       set({
         loadError: (err as Error).message || 'Unable to load match centre.',
@@ -634,27 +639,34 @@ export const useMatchStore = create<MatchStoreState>((set, get) => ({
   applyScoreUpdate: (payload) => {
     const prev = get().snapshot;
     if (!prev) return;
+    const isSnapshotPatch = payload.source === 'snapshot';
     const next: MatchSnapshotResponse = {
       ...prev,
-      currentInnings: payload.currentInnings,
+      currentInnings:
+        isSnapshotPatch && prev.currentInnings.batting.length > 0
+          ? prev.currentInnings
+          : payload.currentInnings || prev.currentInnings,
       match: {
         ...prev.match,
-        latestSeq: payload.latestSeq,
-        striker: payload.striker,
-        nonStriker: payload.nonStriker,
-        currentBowler: payload.currentBowler,
-        currentOverNumber: payload.currentOverNumber,
-        currentOverStarted: payload.currentOverStarted,
-        day: payload.day,
-        session: payload.session,
+        latestSeq: payload.latestSeq ?? prev.match.latestSeq,
+        striker: payload.striker ?? prev.match.striker,
+        nonStriker: payload.nonStriker ?? prev.match.nonStriker,
+        currentBowler: payload.currentBowler ?? prev.match.currentBowler,
+        currentOverNumber: payload.currentOverNumber ?? prev.match.currentOverNumber,
+        currentOverStarted: payload.currentOverStarted ?? prev.match.currentOverStarted,
+        day: payload.day ?? prev.match.day,
+        session: payload.session ?? prev.match.session,
+        ...(payload.status ? { status: payload.status } : {}),
+        ...(payload.detailedStatus ? { detailedStatus: payload.detailedStatus } : {}),
+        ...(payload.rawStatusText !== undefined ? { rawStatusText: payload.rawStatusText } : {}),
+        ...(payload.resultText !== undefined ? { resultText: payload.resultText } : {}),
+        ...(payload.providerScores ? { providerScores: payload.providerScores } : {}),
+        ...(payload.lastSyncedAt ? { lastSyncedAt: payload.lastSyncedAt } : {}),
       },
     };
     set({ snapshot: next });
-    try {
-      localStorage.setItem(`${OFFLINE_CACHE_KEY}:${prev.match.id}`, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    const saved = saveCachedScorecard(prev.match.id, next, get().allInnings);
+    if (saved) set({ offlineSyncedAt: saved.syncedAt });
   },
 
   applyCommentaryUpdate: ({ seq, commentary, commentarySource }) => {

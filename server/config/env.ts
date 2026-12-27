@@ -21,6 +21,20 @@ export const env = {
   cricketPollLiveMs: Math.max(15_000, Number(process.env.CRICKET_POLL_LIVE_MS || 30_000)),
   cricketPollIdleMs: Math.max(60_000, Number(process.env.CRICKET_POLL_IDLE_MS || 300_000)),
   cricketSeriesPollMs: Math.max(300_000, Number(process.env.CRICKET_SERIES_POLL_MS || 600_000)),
+  sportscoreBaseUrl: (process.env.SPORTSCORE_BASE_URL || 'https://sportscore.com/api/v1')
+    .trim()
+    .replace(/\/+$/, ''),
+  sportscoreUserAgent: (process.env.SPORTSCORE_USER_AGENT || 'KrikbuzzLive/1.0').trim(),
+  sportscorePollLiveMs: Math.max(20_000, Number(process.env.SPORTSCORE_POLL_LIVE_MS || 60_000)),
+  sportscorePollMatchMs: Math.max(15_000, Number(process.env.SPORTSCORE_POLL_MATCH_MS || 30_000)),
+  sportscorePollIdleMs: Math.max(60_000, Number(process.env.SPORTSCORE_POLL_IDLE_MS || 900_000)),
+  sportscoreDailyBudget: Math.max(50, Number(process.env.SPORTSCORE_DAILY_BUDGET || 8000)),
+  cricketPrimaryProvider: (process.env.CRICKET_PRIMARY_PROVIDER || 'sportscore')
+    .trim()
+    .toLowerCase(),
+  cricketFallbackProvider: (process.env.CRICKET_FALLBACK_PROVIDER || 'cricketdata')
+    .trim()
+    .toLowerCase(),
   jwtSecret: (process.env.JWT_SECRET || '').trim() || runtimeJwtFallback,
   adminEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
   adminPassword: (process.env.ADMIN_PASSWORD || '').trim(),
@@ -34,4 +48,7 @@ export const env = {
     Math.min(3000, Number(process.env.SIMULATOR_INTERVAL_MS || 2600))
   ),
   instanceId: (process.env.INSTANCE_ID || `instance-${process.pid}`).trim(),
+  vapidPublicKey: (process.env.VAPID_PUBLIC_KEY || '').trim(),
+  vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY || '').trim(),
+  vapidSubject: (process.env.VAPID_SUBJECT || 'mailto:alerts@krikbuzz.live').trim(),
 };

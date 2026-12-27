@@ -6,10 +6,19 @@ import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { WebSocket, WebSocketServer } from 'ws';
 import { env } from '../config/env.ts';
 import { db } from '../db/database.ts';
+import {
+  cacheRecentBall,
+  closeRedisCoordinator,
+  getCachedBallsSince,
+  initializeRedisCoordinator,
+} from './redisCoordinator.ts';
 import type { BallEvent } from '../types/cricket.ts';
 
 const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const REPLAY_BATCH_SIZE = 500;
+const REPLAY_BATCH_SIZE = 250;
+const MAX_BUFFERED_LIVE = 500;
+const SOFT_BACKPRESSURE_BYTES = 256 * 1024;
+const HARD_BACKPRESSURE_BYTES = 1024 * 1024;
 const BALL_FANOUT_CHANNEL = 'krikbuzz:delivery:ball';
 const EVENT_FANOUT_CHANNEL = 'krikbuzz:delivery:event';
 const BARRIER_SWEEP_MS = 15_000;
@@ -17,7 +26,7 @@ const NATIVE_PING_MS = 10_000;
 
 let io: SocketIOServer | null = null;
 let nativeWss: WebSocketServer | null = null;
-let redisStatus: 'connected' | 'standalone' | 'error' = 'standalone';
+let redisStatus: 'connected' | 'standalone' | 'reconnecting' | 'error' = 'standalone';
 let pubClient: Redis | null = null;
 let subClient: Redis | null = null;
 let deliverySubClient: Redis | null = null;
@@ -47,8 +56,14 @@ const metrics = {
   totalReplaysServed: 0,
   totalReconnectCleanups: 0,
   totalDuplicatesSuppressed: 0,
+  backpressureSkips: 0,
+  backpressureDisconnects: 0,
+  bufferOverflowsRecovered: 0,
   lastBroadcastSeq: 0,
   lastBroadcastAt: null as string | null,
+  lastBroadcastLatencyMs: null as number | null,
+  avgBroadcastLatencyMs: null as number | null,
+  maxBroadcastLatencyMs: null as number | null,
 };
 
 function sanitizeMatchId(raw: unknown): string {
@@ -61,16 +76,60 @@ function sanitizeSinceSeq(raw: unknown): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
 }
 
-function sendNative(ws: WebSocket, type: string, payload: Record<string, unknown>): void {
-  if (ws.readyState !== WebSocket.OPEN) return;
+function recordBroadcastLatency(startedAtMs: number): void {
+  const latency = Math.max(0, Date.now() - startedAtMs);
+  metrics.lastBroadcastLatencyMs = latency;
+  metrics.maxBroadcastLatencyMs =
+    metrics.maxBroadcastLatencyMs === null
+      ? latency
+      : Math.max(metrics.maxBroadcastLatencyMs, latency);
+  metrics.avgBroadcastLatencyMs =
+    metrics.avgBroadcastLatencyMs === null
+      ? latency
+      : Number((metrics.avgBroadcastLatencyMs * 0.8 + latency * 0.2).toFixed(2));
+}
+
+function sendRawNative(
+  ws: WebSocket,
+  serialized: string,
+  meta?: NativeClientMeta
+): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  if (ws.bufferedAmount > HARD_BACKPRESSURE_BYTES) {
+    metrics.backpressureDisconnects += 1;
+    if (meta) {
+      nativeClients.delete(meta);
+      meta.bufferedLive = [];
+    }
+    try {
+      ws.close(1013, 'Backpressure limit exceeded');
+    } catch {
+      ws.terminate();
+    }
+    return false;
+  }
+  if (ws.bufferedAmount > SOFT_BACKPRESSURE_BYTES) {
+    metrics.backpressureSkips += 1;
+    if (meta) {
+      // Client can catch up via replay once drain completes
+      meta.pendingSince =
+        meta.pendingSince === null ? meta.lastSentSeq : Math.min(meta.pendingSince, meta.lastSentSeq);
+    }
+    return false;
+  }
   try {
-    ws.send(JSON.stringify({ type, ...payload }));
+    ws.send(serialized);
+    return true;
   } catch {
-    // Drop write errors silently; close handler performs cleanup
+    return false;
   }
 }
 
-export function getRedisStatus(): 'connected' | 'standalone' | 'error' {
+function sendNative(ws: WebSocket, type: string, payload: Record<string, unknown>, meta?: NativeClientMeta): boolean {
+  return sendRawNative(ws, JSON.stringify({ type, ...payload }), meta);
+}
+
+export function getRedisStatus(): 'connected' | 'standalone' | 'reconnecting' | 'error' {
   return redisStatus;
 }
 
@@ -112,13 +171,27 @@ export function getRealtimeMetrics() {
  * honoring every socket's replay barrier (both native WebSocket and Socket.IO clients).
  */
 function deliverBallToLocalSockets(matchId: string, ball: BallEvent): void {
+  const fanoutStart = Date.now();
+  // Pre-serialize once per ball across ALL local native WebSocket subscribers
+  const livePayload = { ...ball, type: 'ball', seq: Math.floor(ball.seq), source: 'live' as const };
+  const serializedLive = JSON.stringify(livePayload);
+
   // 1. Native WebSocket clients at /ws?matchId=...&since=...
   for (const client of nativeClients) {
     if (client.matchId !== matchId || client.ws.readyState !== WebSocket.OPEN) continue;
 
     if (client.replaying) {
       if (ball.seq > client.lastSentSeq) {
-        client.bufferedLive.push(ball);
+        if (client.bufferedLive.length < MAX_BUFFERED_LIVE) {
+          client.bufferedLive.push(ball);
+        } else {
+          // Bounded buffer overflow: request clean catch-up replay after current batch finishes
+          client.pendingSince =
+            client.pendingSince === null
+              ? client.lastSentSeq
+              : Math.min(client.pendingSince, client.lastSentSeq);
+          metrics.bufferOverflowsRecovered += 1;
+        }
       } else {
         metrics.totalDuplicatesSuppressed += 1;
       }
@@ -126,18 +199,25 @@ function deliverBallToLocalSockets(matchId: string, ball: BallEvent): void {
     }
 
     if (ball.seq > client.lastSentSeq) {
-      sendNative(client.ws, 'ball', { ...ball, seq: Math.floor(ball.seq), source: 'live' });
-      client.lastSentSeq = ball.seq;
+      if (sendRawNative(client.ws, serializedLive, client)) {
+        client.lastSentSeq = ball.seq;
+      }
     } else {
       metrics.totalDuplicatesSuppressed += 1;
     }
   }
 
   // 2. Socket.IO clients (backward compatibility)
-  if (!io) return;
+  if (!io) {
+    recordBroadcastLatency(fanoutStart);
+    return;
+  }
   const room = `match:${matchId}`;
   const roomSockets = io.sockets.adapter.rooms.get(room);
-  if (!roomSockets || roomSockets.size === 0) return;
+  if (!roomSockets || roomSockets.size === 0) {
+    recordBroadcastLatency(fanoutStart);
+    return;
+  }
 
   for (const socketId of roomSockets) {
     const sock = io.sockets.sockets.get(socketId);
@@ -146,7 +226,15 @@ function deliverBallToLocalSockets(matchId: string, ball: BallEvent): void {
 
     if (barrier.replaying) {
       if (ball.seq > barrier.lastSentSeq) {
-        barrier.bufferedLive.push(ball);
+        if (barrier.bufferedLive.length < MAX_BUFFERED_LIVE) {
+          barrier.bufferedLive.push(ball);
+        } else {
+          barrier.pendingSince =
+            barrier.pendingSince === null
+              ? barrier.lastSentSeq
+              : Math.min(barrier.pendingSince, barrier.lastSentSeq);
+          metrics.bufferOverflowsRecovered += 1;
+        }
       } else {
         metrics.totalDuplicatesSuppressed += 1;
       }
@@ -154,23 +242,25 @@ function deliverBallToLocalSockets(matchId: string, ball: BallEvent): void {
     }
 
     if (ball.seq > barrier.lastSentSeq) {
-      sock.emit('ball', { ...ball, type: 'ball', source: 'live' });
+      sock.emit('ball', livePayload);
       barrier.lastSentSeq = ball.seq;
     } else {
       metrics.totalDuplicatesSuppressed += 1;
     }
   }
+  recordBroadcastLatency(fanoutStart);
 }
 
 function deliverEventToNativeSockets(matchId: string, event: string, payload: unknown): void {
+  const data =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : { payload };
+  const serialized = JSON.stringify({ type: event, ...data });
   for (const client of nativeClients) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
     if (matchId === 'global' || client.matchId === matchId) {
-      const data =
-        payload && typeof payload === 'object' && !Array.isArray(payload)
-          ? (payload as Record<string, unknown>)
-          : { payload };
-      sendNative(client.ws, event, data);
+      sendRawNative(client.ws, serialized, client);
     }
   }
 }
@@ -202,7 +292,12 @@ async function executeOrderedReplayGeneric(
     });
 
     while (isOpen()) {
-      const batch = await db.getBallsSince(barrier.matchId, cursor, REPLAY_BATCH_SIZE);
+      // Serve recent contiguous deliveries from Redis hot window first; fall back to indexed MongoDB query.
+      const cached = await getCachedBallsSince(barrier.matchId, cursor, REPLAY_BATCH_SIZE);
+      const batch =
+        cached && cached.length > 0
+          ? cached
+          : await db.getBallsSince(barrier.matchId, cursor, REPLAY_BATCH_SIZE);
       if (batch.length === 0) break;
 
       for (const ball of batch) {
@@ -227,7 +322,16 @@ async function executeOrderedReplayGeneric(
     const match = await db.getMatch(barrier.matchId);
 
     if (barrier.bufferedLive.length > 0) {
-      const sorted = barrier.bufferedLive.sort((a, b) => a.seq - b.seq);
+      // Sort ascending and deduplicate strictly by seq before resuming normal live streaming
+      const dedupedBySeq = new Map<number, BallEvent>();
+      for (const b of barrier.bufferedLive) {
+        if (!dedupedBySeq.has(b.seq)) {
+          dedupedBySeq.set(b.seq, b);
+        } else {
+          metrics.totalDuplicatesSuppressed += 1;
+        }
+      }
+      const sorted = Array.from(dedupedBySeq.values()).sort((a, b) => a.seq - b.seq);
       barrier.bufferedLive = [];
       for (const liveBall of sorted) {
         if (!isOpen()) return;
@@ -396,13 +500,17 @@ export async function initializeSocketServer(httpServer: HttpServer): Promise<So
     }
   });
 
+  await initializeRedisCoordinator();
+
   if (env.redisUrl) {
     try {
       const redisOpts = {
         maxRetriesPerRequest: 2,
         connectTimeout: 4000,
         lazyConnect: true,
-        retryStrategy: (times: number) => (times > 3 ? null : Math.min(times * 400, 1500)),
+        enableReadyCheck: true,
+        // Keep reconnecting with capped exponential backoff so outage recovery works automatically
+        retryStrategy: (times: number) => Math.min(250 * Math.pow(1.6, times), 5000),
       };
       pubClient = new Redis(env.redisUrl, redisOpts);
       subClient = pubClient.duplicate();
@@ -410,9 +518,22 @@ export async function initializeSocketServer(httpServer: HttpServer): Promise<So
 
       for (const client of [pubClient, subClient, deliverySubClient]) {
         client.on('error', (err) => {
+          if (redisStatus === 'connected') redisStatus = 'reconnecting';
           console.warn('[ws] Redis client error:', err.message);
         });
+        client.on('reconnecting', () => {
+          redisStatus = 'reconnecting';
+        });
+        client.on('end', () => {
+          if (redisStatus !== 'standalone') redisStatus = 'error';
+        });
       }
+      deliverySubClient.on('ready', () => {
+        if (pubClient?.status === 'ready' && subClient?.status === 'ready') {
+          redisStatus = 'connected';
+          void deliverySubClient?.subscribe(BALL_FANOUT_CHANNEL, EVENT_FANOUT_CHANNEL).catch(() => undefined);
+        }
+      });
 
       const connectWithTimeout = Promise.all([
         pubClient.connect(),
@@ -590,6 +711,9 @@ export function broadcastBall(matchId: string, ball: BallEvent): void {
   metrics.lastBroadcastSeq = Math.max(metrics.lastBroadcastSeq, ball.seq);
   metrics.lastBroadcastAt = new Date().toISOString();
 
+  // Warm Redis hot-window cache asynchronously (MongoDB remains durable source of truth)
+  void cacheRecentBall(matchId, ball);
+
   if (redisStatus === 'connected' && pubClient) {
     void pubClient
       .publish(BALL_FANOUT_CHANNEL, JSON.stringify({ matchId, ball }))
@@ -671,6 +795,7 @@ export async function closeSocketServer(): Promise<void> {
     deliverySubClient?.quit().catch(() => undefined),
     pubClient?.quit().catch(() => undefined),
     subClient?.quit().catch(() => undefined),
+    closeRedisCoordinator(),
   ]);
   deliverySubClient = null;
   pubClient = null;

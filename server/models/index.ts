@@ -12,3 +12,4 @@ export { FanReactionModel } from './FanReaction.ts';
 export { NotificationModel } from './Notification.ts';
 export { MomentModel, FanPulseModel, AuditLogModel } from './Support.ts';
 export { SeriesModel } from './Series.ts';
+export { PushSubscriptionModel, PushDeliveryLogModel } from './PushSubscription.ts';

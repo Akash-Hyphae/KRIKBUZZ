@@ -22,6 +22,10 @@ import {
   YAxis,
 } from 'recharts';
 import { EmptyState, ErrorState, PageSkeleton } from '../components/ui/StateViews.tsx';
+import { NotificationSettings } from '../components/NotificationSettings.tsx';
+import { SportScoreAttribution } from '../components/SportScoreAttribution.tsx';
+import { useOnlineStatus } from '../hooks/usePWA.ts';
+import { formatSyncTimestamp } from '../lib/offlineCache.ts';
 import {
   formatMatchDateTime,
   formatUpdatedAgo,
@@ -50,6 +54,7 @@ const TABS: Array<{ id: MatchDetailTab; label: string }> = [
 export const RealMatchCentrePage: React.FC<{
   matchId: string;
 }> = ({ matchId }) => {
+  const isOnline = useOnlineStatus();
   const {
     snapshot,
     loading,
@@ -61,7 +66,10 @@ export const RealMatchCentrePage: React.FC<{
     syncRealData,
     loadAllMatchData,
     balls,
+    isOfflineCached,
+    offlineSyncedAt,
   } = useMatchStore();
+  const offlineMode = !isOnline || isOfflineCached;
 
   if (loading && !snapshot) return <PageSkeleton />;
   if (loadError && !snapshot) {
@@ -113,6 +121,8 @@ export const RealMatchCentrePage: React.FC<{
         </button>
 
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#777C76]">
+          <SportScoreAttribution />
+          <span aria-hidden="true">·</span>
           <span>Source: {match.provider}</span>
           <span aria-hidden="true">·</span>
           <span>{getFreshnessLabel(match.dataFreshness)}</span>
@@ -124,11 +134,17 @@ export const RealMatchCentrePage: React.FC<{
               </span>
             </>
           )}
+          <NotificationSettings
+            matchId={match.id}
+            matchTitle={match.title}
+            isDemoMatch={Boolean(match.isDemo)}
+            compact
+          />
           <button
             type="button"
             onClick={() => void syncRealData()}
-            disabled={syncingReal}
-            className="h-7 px-2.5 border border-[#DCD6C8] bg-[#FFFFFF] hover:border-[#173F32] text-[#202923] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            disabled={syncingReal || !isOnline}
+            className="h-8 px-2.5 border border-[#DCD6C8] bg-[#FFFFFF] hover:border-[#173F32] text-[#202923] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <RefreshCw className={`w-3 h-3 ${syncingReal ? 'animate-spin' : ''}`} />
             Sync
@@ -141,15 +157,21 @@ export const RealMatchCentrePage: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${getStatusBadgeStyle(
-                match.detailedStatus,
-                match.isDemo
-              )}`}
+              className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${
+                offlineMode
+                  ? 'bg-[#B18A50]/25 text-[#5D441B] border border-[#B18A50]/60'
+                  : getStatusBadgeStyle(match.detailedStatus, match.isDemo)
+              }`}
             >
-              {match.detailedStatus}
+              {offlineMode ? 'OFFLINE · CACHED' : match.detailedStatus}
             </span>
             <span className="text-xs font-mono-tabular text-[#777C76]">{match.format}</span>
-            {isStale && (
+            {offlineMode && (offlineSyncedAt || match.lastSyncedAt) && (
+              <span className="text-[11px] font-mono-tabular text-[#5D441B]">
+                Synced {formatSyncTimestamp(offlineSyncedAt || match.lastSyncedAt)}
+              </span>
+            )}
+            {!offlineMode && isStale && (
               <span className="px-2 py-0.5 text-[10px] font-medium bg-[#B18A50]/20 text-[#5D441B] border border-[#B18A50]/40 inline-flex items-center gap-1">
                 <ShieldAlert className="w-3 h-3" />
                 Potentially outdated
@@ -162,11 +184,39 @@ export const RealMatchCentrePage: React.FC<{
           </span>
         </div>
 
-        <div className="space-y-1">
-          <p className="text-xs text-[#777C76]">{match.series}</p>
-          <h1 className="font-serif-editorial text-2xl sm:text-4xl font-semibold text-[#173F32]">
-            {match.title}
-          </h1>
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            {match.competitionLogo && (
+              <img
+                src={match.competitionLogo}
+                alt=""
+                className="w-4 h-4 rounded-sm object-contain shrink-0"
+              />
+            )}
+            <p className="text-xs text-[#777C76]">
+              {match.series}
+              {match.country ? ` · ${match.country}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            {match.homeLogo && (
+              <img
+                src={match.homeLogo}
+                alt={match.teams.home.name}
+                className="w-8 h-8 rounded-full object-cover border border-[#DCD6C8] bg-[#F7F5EF]"
+              />
+            )}
+            <h1 className="font-serif-editorial text-2xl sm:text-4xl font-semibold text-[#173F32]">
+              {match.title}
+            </h1>
+            {match.awayLogo && (
+              <img
+                src={match.awayLogo}
+                alt={match.teams.away.name}
+                className="w-8 h-8 rounded-full object-cover border border-[#DCD6C8] bg-[#F7F5EF]"
+              />
+            )}
+          </div>
           <p className="text-xs text-[#777C76]">{match.venue}</p>
         </div>
 
@@ -178,7 +228,9 @@ export const RealMatchCentrePage: React.FC<{
                 <p className="text-[11px] text-[#777C76] truncate">{sc.inning}</p>
                 <p className="font-mono-tabular text-2xl font-semibold text-[#173F32] mt-0.5">
                   {sc.r}/{sc.w}{' '}
-                  <span className="text-xs font-normal text-[#777C76]">({sc.o} ov)</span>
+                  <span className="text-xs font-normal text-[#777C76]">
+                    ({sc.oversText || sc.o} ov)
+                  </span>
                 </p>
               </div>
             ))}
@@ -321,8 +373,8 @@ export const RealMatchCentrePage: React.FC<{
           <CommentaryPage />
         ) : (
           <EmptyState
-            title="Live ball-by-ball commentary unavailable"
-            description="The external cricket provider has not supplied ball-by-ball deliveries for this fixture yet. Commentary is never invented or simulated for real-world matches."
+            title="Ball-by-ball data is unavailable for this match."
+            description="Commentary and individual deliveries are never invented or simulated for real-world matches. Verified innings scores and scorecards appear whenever supplied by SportScore."
           />
         ))}
 

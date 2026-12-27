@@ -3,6 +3,7 @@ import { Bell, BellOff, Bookmark, Flame, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 import { EmptyState } from '../components/ui/StateViews.tsx';
+import { NotificationSettings } from '../components/NotificationSettings.tsx';
 
 export const ProfilePage: React.FC<{
   wicketAlertsEnabled?: boolean;
@@ -103,6 +104,12 @@ export const ProfilePage: React.FC<{
             </div>
           </section>
         )}
+        <div className="max-w-2xl mx-auto">
+          <NotificationSettings
+            matchId={selectedMatchId || undefined}
+            isDemoMatch={selectedMatchId === 'demo'}
+          />
+        </div>
       </div>
     );
   }
@@ -285,6 +292,11 @@ export const ProfilePage: React.FC<{
             )}
             {alertNotice && <p className="text-xs text-[#A52B32]">{alertNotice}</p>}
           </section>
+
+          <NotificationSettings
+            matchId={selectedMatchId || undefined}
+            isDemoMatch={selectedMatchId === 'demo'}
+          />
 
           <section className="bg-[#FFFFFF] border border-[#DCD6C8] p-6 space-y-3">
             <h2 className="text-xl font-semibold text-[#16211C]">

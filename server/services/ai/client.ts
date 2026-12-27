@@ -83,6 +83,46 @@ export function recordAiFallback(service: string, reason: string): void {
   console.warn(`[ai:${service}] fallback triggered: ${reason}`);
 }
 
+export const AI_MAX_CONCURRENCY = 3;
+export const AI_MAX_QUEUE_SIZE = 40;
+
+let aiInFlight = 0;
+let aiDropped = 0;
+const aiWaitQueue: Array<() => void> = [];
+
+function acquireAiSlot(): Promise<boolean> {
+  if (aiInFlight < AI_MAX_CONCURRENCY) {
+    aiInFlight += 1;
+    return Promise.resolve(true);
+  }
+  if (aiWaitQueue.length >= AI_MAX_QUEUE_SIZE) {
+    aiDropped += 1;
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    aiWaitQueue.push(() => {
+      aiInFlight += 1;
+      resolve(true);
+    });
+  });
+}
+
+function releaseAiSlot(): void {
+  aiInFlight = Math.max(0, aiInFlight - 1);
+  const next = aiWaitQueue.shift();
+  if (next) next();
+}
+
+export function getAiQueueMetrics() {
+  return {
+    inFlight: aiInFlight,
+    queued: aiWaitQueue.length,
+    dropped: aiDropped,
+    maxConcurrency: AI_MAX_CONCURRENCY,
+    maxQueueSize: AI_MAX_QUEUE_SIZE,
+  };
+}
+
 export function getAiTelemetry(): Record<string, AiCallMetrics> {
   return structuredClone(metricsByService);
 }
@@ -118,86 +158,96 @@ export async function invokeGemini(opts: InvokeOptions): Promise<{
     return null;
   }
 
-  const maxAttempts = 1 + Math.max(0, Math.min(2, opts.retries ?? 1));
-  const startedAt = Date.now();
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    m.calls += 1;
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    try {
-      const requestPromise = client.interactions.create({
-        model: DEFAULT_MODEL,
-        system_instruction: opts.systemInstruction,
-        input: opts.input,
-        generation_config: {
-          thinking_level: opts.thinkingLevel ?? 'minimal',
-          max_output_tokens: opts.maxOutputTokens,
-        },
-        ...(opts.jsonSchema
-          ? {
-              response_format: {
-                type: 'text' as const,
-                mime_type: 'application/json',
-                schema: opts.jsonSchema,
-              },
-            }
-          : {}),
-        store: false,
-      });
-
-      const timeoutPromise = new Promise<'__TIMEOUT__'>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve('__TIMEOUT__'), opts.timeoutMs);
-      });
-
-      const result = await Promise.race([requestPromise, timeoutPromise]).finally(() => {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-      });
-
-      if (result === '__TIMEOUT__') {
-        m.timeouts += 1;
-        m.lastError = `timeout after ${opts.timeoutMs}ms`;
-        console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} timed out (${opts.timeoutMs}ms)`);
-        if (attempt < maxAttempts) {
-          m.retries += 1;
-          await new Promise((r) => setTimeout(r, 150 * attempt));
-          continue;
-        }
-        return null;
-      }
-
-      const text = result.output_text?.trim();
-      const latencyMs = Date.now() - startedAt;
-      if (!text) {
-        m.failures += 1;
-        m.lastError = 'empty model output';
-        console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} returned empty text`);
-        if (attempt < maxAttempts) {
-          m.retries += 1;
-          await new Promise((r) => setTimeout(r, 150 * attempt));
-          continue;
-        }
-        return null;
-      }
-
-      m.successes += 1;
-      m.lastLatencyMs = latencyMs;
-      m.lastError = null;
-      return { text, model: DEFAULT_MODEL, latencyMs };
-    } catch (err) {
-      m.failures += 1;
-      const message = err instanceof Error ? err.message : String(err);
-      m.lastError = message.slice(0, 180);
-      console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} failed: ${m.lastError}`);
-      if (attempt < maxAttempts) {
-        m.retries += 1;
-        await new Promise((r) => setTimeout(r, 200 * attempt));
-        continue;
-      }
-      return null;
-    }
+  const acquired = await acquireAiSlot();
+  if (!acquired) {
+    recordAiFallback(opts.service, `AI queue full (${AI_MAX_QUEUE_SIZE})`);
+    return null;
   }
 
-  return null;
+  try {
+    const maxAttempts = 1 + Math.max(0, Math.min(2, opts.retries ?? 1));
+    const startedAt = Date.now();
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      m.calls += 1;
+      let timeoutHandle: NodeJS.Timeout | undefined;
+      try {
+        const requestPromise = client.interactions.create({
+          model: DEFAULT_MODEL,
+          system_instruction: opts.systemInstruction,
+          input: opts.input,
+          generation_config: {
+            thinking_level: opts.thinkingLevel ?? 'minimal',
+            max_output_tokens: opts.maxOutputTokens,
+          },
+          ...(opts.jsonSchema
+            ? {
+                response_format: {
+                  type: 'text' as const,
+                  mime_type: 'application/json',
+                  schema: opts.jsonSchema,
+                },
+              }
+            : {}),
+          store: false,
+        });
+
+        const timeoutPromise = new Promise<'__TIMEOUT__'>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve('__TIMEOUT__'), opts.timeoutMs);
+        });
+
+        const result = await Promise.race([requestPromise, timeoutPromise]).finally(() => {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+        });
+
+        if (result === '__TIMEOUT__') {
+          m.timeouts += 1;
+          m.lastError = `timeout after ${opts.timeoutMs}ms`;
+          console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} timed out (${opts.timeoutMs}ms)`);
+          if (attempt < maxAttempts) {
+            m.retries += 1;
+            await new Promise((r) => setTimeout(r, 150 * attempt));
+            continue;
+          }
+          return null;
+        }
+
+        const text = result.output_text?.trim();
+        const latencyMs = Date.now() - startedAt;
+        if (!text) {
+          m.failures += 1;
+          m.lastError = 'empty model output';
+          console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} returned empty text`);
+          if (attempt < maxAttempts) {
+            m.retries += 1;
+            await new Promise((r) => setTimeout(r, 150 * attempt));
+            continue;
+          }
+          return null;
+        }
+
+        m.successes += 1;
+        m.lastLatencyMs = latencyMs;
+        m.lastError = null;
+        return { text, model: DEFAULT_MODEL, latencyMs };
+      } catch (err) {
+        m.failures += 1;
+        const message = err instanceof Error ? err.message : String(err);
+        m.lastError = message.slice(0, 180);
+        console.warn(`[ai:${opts.service}] attempt ${attempt}/${maxAttempts} failed: ${m.lastError}`);
+        if (attempt < maxAttempts) {
+          m.retries += 1;
+          await new Promise((r) => setTimeout(r, 200 * attempt));
+          continue;
+        }
+        return null;
+      }
+    }
+
+    return null;
+  } finally {
+    releaseAiSlot();
+  }
 }
 
 export function safeParseJson<T>(raw: string): T | null {

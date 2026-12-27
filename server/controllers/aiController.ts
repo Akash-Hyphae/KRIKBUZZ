@@ -8,6 +8,7 @@ import {
   generateInningsSummary,
   type AnalystFocus,
 } from '../services/ai/index.ts';
+import { claimInningsSummaryTask } from '../services/redisCoordinator.ts';
 
 export async function askAnalyst(req: Request, res: Response): Promise<void> {
   const matchId = String(req.params.id);
@@ -27,6 +28,8 @@ export async function askAnalyst(req: Request, res: Response): Promise<void> {
   res.json({ success: true, ...answer });
 }
 
+const completedInningsSummaryCache = new Map<string, Awaited<ReturnType<typeof generateInningsSummary>>>();
+
 export async function getInningsSummaryAI(req: Request, res: Response): Promise<void> {
   const matchId = String(req.params.id);
   const inningsNumber = Number(req.params.inningsNumber) as 1 | 2 | 3 | 4;
@@ -42,8 +45,28 @@ export async function getInningsSummaryAI(req: Request, res: Response): Promise<
     );
   }
 
+  const cycle = match.simulationCycle || 1;
+  const isCompletedInnings = inningsNumber < match.currentInnings || match.status === 'completed';
+  const cacheKey = `${matchId}:${cycle}:${inningsNumber}`;
+
+  if (isCompletedInnings && completedInningsSummaryCache.has(cacheKey)) {
+    res.json({ success: true, cached: true, ...completedInningsSummaryCache.get(cacheKey)! });
+    return;
+  }
+
   const stats = await aggregateVerifiedMatchStats(match, inningsNumber);
+  if (isCompletedInnings) {
+    await claimInningsSummaryTask(matchId, inningsNumber, cycle);
+  }
   const summary = await generateInningsSummary(stats);
+
+  if (isCompletedInnings && summary.highlights.length === 3) {
+    completedInningsSummaryCache.set(cacheKey, summary);
+    if (completedInningsSummaryCache.size > 200) {
+      const oldest = completedInningsSummaryCache.keys().next().value;
+      if (oldest) completedInningsSummaryCache.delete(oldest);
+    }
+  }
 
   await db.logAudit({
     type: 'ai_query',

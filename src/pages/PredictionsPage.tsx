@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Flame, Lock, Share2, Timer } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { useOnlineStatus } from '../hooks/usePWA.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 import { EmptyState } from '../components/ui/StateViews.tsx';
 import type { MomentRecord, PredictionBucket, PredictionRecord } from '../types.ts';
@@ -27,6 +28,7 @@ const BUCKETS: Array<{ value: PredictionBucket; label: string; desc: string; adj
 ];
 
 export const PredictionsPage: React.FC = () => {
+  const isOnline = useOnlineStatus();
   const {
     snapshot,
     authToken,
@@ -37,7 +39,9 @@ export const PredictionsPage: React.FC = () => {
     addPrediction,
     applyMomentUpdated,
     setDemoTab,
+    isOfflineCached,
   } = useMatchStore();
+  const offlineMode = !isOnline || isOfflineCached;
 
   const [bucket, setBucket] = useState<PredictionBucket>('6-10');
   const [submitting, setSubmitting] = useState(false);
@@ -84,6 +88,13 @@ export const PredictionsPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (offlineMode) {
+      setFeedback({
+        type: 'err',
+        text: 'Predictions are disabled while offline and will not be submitted automatically on reconnect.',
+      });
+      return;
+    }
     if (!authToken) {
       openAuth('login');
       return;
@@ -97,7 +108,7 @@ export const PredictionsPage: React.FC = () => {
           method: 'POST',
           body: JSON.stringify({
             innings: match.currentInnings,
-            overNumber: nextOpenOver,
+            over: nextOpenOver,
             bucket,
           }),
         },
@@ -194,6 +205,15 @@ export const PredictionsPage: React.FC = () => {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-5">
+            {offlineMode && (
+              <p
+                role="status"
+                className="text-xs font-medium text-[#5D441B] bg-[#B18A50]/20 border border-[#B18A50]/50 px-4 py-3"
+              >
+                Predictions are disabled while offline. Stale calls are never auto-submitted when you reconnect.
+              </p>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {BUCKETS.map((opt) => {
                 const selected = bucket === opt.value;
@@ -201,9 +221,9 @@ export const PredictionsPage: React.FC = () => {
                   <button
                     key={opt.value}
                     type="button"
-                    disabled={Boolean(existingCallForNext)}
+                    disabled={offlineMode || Boolean(existingCallForNext)}
                     onClick={() => setBucket(opt.value)}
-                    className={`p-4 text-left border transition-colors cursor-pointer disabled:opacity-60 ${
+                    className={`p-4 text-left border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                       selected
                         ? 'bg-[#173F32] border-[#173F32] text-[#F7F5EF]'
                         : 'bg-[#F7F5EF] border-[#DCD6C8] text-[#16211C] hover:bg-[#EEEAE0]'
@@ -247,14 +267,16 @@ export const PredictionsPage: React.FC = () => {
             {user ? (
               <button
                 type="submit"
-                disabled={submitting || Boolean(existingCallForNext)}
-                className="w-full h-11 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 text-[#F7F5EF] text-sm font-medium transition-colors cursor-pointer"
+                disabled={offlineMode || submitting || Boolean(existingCallForNext)}
+                className="w-full h-11 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 disabled:cursor-not-allowed text-[#F7F5EF] text-sm font-medium transition-colors cursor-pointer"
               >
-                {existingCallForNext
-                  ? `Locked: ${existingCallForNext.bucket} runs for Over ${nextOpenOver}`
-                  : submitting
-                    ? 'Validating with server...'
-                    : `Lock ${bucket} runs for Over ${nextOpenOver}`}
+                {offlineMode
+                  ? 'Offline — predictions disabled'
+                  : existingCallForNext
+                    ? `Locked: ${existingCallForNext.bucket} runs for Over ${nextOpenOver}`
+                    : submitting
+                      ? 'Validating with server...'
+                      : `Lock ${bucket} runs for Over ${nextOpenOver}`}
               </button>
             ) : (
               <button

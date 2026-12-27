@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { db } from '../db/database.ts';
 import type { AuthedRequest } from '../middleware/auth.ts';
 import { AppError } from '../middleware/errorHandler.ts';
+import { cricketProviderManager } from '../services/cricket/cricketProviderManager.ts';
 import { ingestionService } from '../services/ingestionService.ts';
 import { buildMatchSnapshot } from '../services/matchService.ts';
 import { computeInningsSummary } from '../services/scoringEngine.ts';
@@ -115,7 +116,8 @@ export async function listSeries(_req: Request, res: Response): Promise<void> {
 }
 
 export async function syncRealMatches(_req: Request, res: Response): Promise<void> {
-  const apiStatus = await ingestionService.syncAll({ forceSeries: true });
+  // User-triggered refresh uses cached/cooldown-guarded sync so frontend never hammers external APIs
+  const apiStatus = await ingestionService.syncAll({ forceSeries: true, manual: true, bypassCache: false });
   const realMatches = await db.listRealMatches();
   const enriched = await Promise.all(realMatches.map(enrichMatchListItem));
   const series = await db.listSeries();
@@ -129,6 +131,63 @@ export async function syncRealMatches(_req: Request, res: Response): Promise<voi
   });
 }
 
+export async function searchMatchesAndTeams(req: Request, res: Response): Promise<void> {
+  const q = String(req.query.q || '').trim().slice(0, 80);
+  if (!q) {
+    res.json({
+      success: true,
+      query: '',
+      provider: 'sportscore',
+      teams: [],
+      competitions: [],
+      matches: [],
+      attributionName: 'Powered by SportScore',
+      attributionUrl: 'https://sportscore.com/',
+    });
+    return;
+  }
+
+  const realMatches = await db.listRealMatches();
+  try {
+    const result = await cricketProviderManager.search(q, realMatches);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    const qLower = q.toLowerCase();
+    const localMatches = realMatches.filter(
+      (m) =>
+        m.title.toLowerCase().includes(qLower) ||
+        m.series.toLowerCase().includes(qLower) ||
+        m.venue.toLowerCase().includes(qLower)
+    );
+    res.json({
+      success: true,
+      query: q,
+      provider: 'sportscore',
+      teams: [],
+      competitions: [],
+      matches: localMatches.slice(0, 20),
+      searchError: (err as Error).message,
+      attributionName: 'Powered by SportScore',
+      attributionUrl: 'https://sportscore.com/',
+    });
+  }
+}
+
+export async function getTeamProfile(req: Request, res: Response): Promise<void> {
+  const slug = String(req.params.slug || '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(slug)) {
+    throw new AppError(400, 'INVALID_TEAM_SLUG', 'Team slug must contain lowercase letters, numbers, or hyphens.');
+  }
+  const rawLimit = Number(req.query.limit || 5);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 5;
+
+  const teamData = await cricketProviderManager.fetchTeam(slug, limit);
+  if (!teamData) {
+    throw new AppError(404, 'TEAM_NOT_FOUND', `Team '${slug}' was not found.`);
+  }
+  res.json({ success: true, ...teamData });
+}
+
 export async function getMatchById(req: Request, res: Response): Promise<void> {
   const matchId = String(req.params.id);
   const existing = await db.getMatch(matchId);
@@ -138,10 +197,12 @@ export async function getMatchById(req: Request, res: Response): Promise<void> {
 
   // Hydrate real-world match details on demand if live/stale or scorecard missing
   if (existing.source === 'real' && !existing.isDemo) {
+    ingestionService.recordMatchView(matchId);
     const ageMs = existing.lastSyncedAt ? Date.now() - Date.parse(existing.lastSyncedAt) : Infinity;
     const needsSync =
-      (existing.status === 'live' && ageMs > 30_000) ||
-      (existing.matchStarted && existing.inningsHistory.length === 0 && ageMs > 60_000);
+      (existing.status === 'live' && (ageMs > 30_000 || existing.inningsHistory.length === 0)) ||
+      (existing.matchStarted && existing.status !== 'completed' && existing.inningsHistory.length === 0) ||
+      (existing.status === 'completed' && existing.inningsHistory.length === 0);
     if (needsSync) {
       await ingestionService.syncMatchDetails(matchId).catch(() => undefined);
     }

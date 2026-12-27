@@ -10,6 +10,8 @@ import {
   scorePredictionOutcome,
 } from './scoringEngine.ts';
 import { broadcastBall, broadcastToMatch } from './socket.ts';
+import { claimCommentaryTask, withDistributedLock } from './redisCoordinator.ts';
+import { queueMatchEventPush, queueWicketPush } from './pushService.ts';
 import type {
   BallEvent,
   BallLength,
@@ -184,10 +186,11 @@ function generateWeightedDelivery(match: MatchRecord): CustomDeliveryInput {
   };
 }
 
-// Serializes delivery writes per match to guarantee deterministic state progression and monotonic sequence ordering.
+// Serializes delivery writes & prediction submissions per match across both local concurrency
+// and multi-instance deployments (Redis lease lock wrapping process-local mutex).
 const matchWriteLocks = new Map<string, Promise<unknown>>();
 
-export function withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
+function withLocalMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
   const prev = matchWriteLocks.get(matchId) || Promise.resolve();
   const next = prev.then(() => fn(), () => fn());
   matchWriteLocks.set(
@@ -195,6 +198,12 @@ export function withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise
     next.then(() => undefined, () => undefined)
   );
   return next;
+}
+
+export function withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
+  return withLocalMatchLock(matchId, () =>
+    withDistributedLock(`match:${matchId}`, fn, { ttlMs: 8000, waitMs: 5000 })
+  );
 }
 
 let simulatorStatusProvider: (() => {
@@ -240,8 +249,10 @@ async function recordDeliveryUnlocked(
     const bowlingTeam =
       match.teams.home.code === match.bowlingTeamCode ? match.teams.home : match.teams.away;
 
+    const activeCycle = match.simulationCycle || 1;
     const existingBalls = await db.getAllBalls(matchId);
-    const currentInningsBalls = existingBalls.filter((b) => b.innings === match!.currentInnings);
+    const cycleBalls = existingBalls.filter((b) => (b.simulationCycle ?? 1) === activeCycle);
+    const currentInningsBalls = cycleBalls.filter((b) => b.innings === match!.currentInnings);
 
     const prevRuns = currentInningsBalls.reduce((sum, b) => sum + b.totalRuns, 0);
     const prevWickets = currentInningsBalls.filter((b) => b.isWicket).length;
@@ -254,7 +265,7 @@ async function recordDeliveryUnlocked(
     if (prevWickets >= 10 || chaseComplete) {
       if (match.isDemo && match.currentInnings < 4) {
         const completedSummary = computeInningsSummary(
-          existingBalls,
+          cycleBalls,
           match.currentInnings,
           battingTeam.name,
           bowlingTeam.name,
@@ -296,11 +307,42 @@ async function recordDeliveryUnlocked(
         match.day = Math.min(5, match.day + 1);
         match.session = 'Morning';
         await db.saveMatch(match);
+        queueMatchEventPush(match, 'inningsComplete', {
+          title: `Innings ${completedSummary.innings} complete`,
+          body: `${completedSummary.battingTeam} finished on ${completedSummary.runs}/${completedSummary.wickets} (${completedSummary.overs} ov).`,
+          eventKey: `innings:${activeCycle}:${completedSummary.innings}`,
+          seq: match.latestSeq,
+        });
         if (rolloverDepth < 3) {
           return recordDeliveryUnlocked(matchId, custom, rolloverDepth + 1);
         }
       } else {
-        match = await db.resetDemoMatch();
+        // Continuous simulation rollover: archive previous-cycle predictions & advance cycle WITHOUT resetting sequence numbers!
+        await db.archivePredictionsForCycle(matchId, activeCycle);
+        const nextCycle = activeCycle + 1;
+        const homeTeam = match.teams.home;
+        const awayTeam = match.teams.away;
+        match.simulationCycle = nextCycle;
+        match.inningsHistory = [];
+        match.currentInnings = 1;
+        match.target = null;
+        match.battingTeamCode = homeTeam.code;
+        match.bowlingTeamCode = awayTeam.code;
+        match.striker = homeTeam.players[0];
+        match.nonStriker = homeTeam.players[1];
+        match.nextBatterIndex = 2;
+        match.currentBowler = awayTeam.bowlers[0];
+        match.lastBowler = awayTeam.bowlers[1];
+        match.totalLegalBallsCurrent = 0;
+        match.currentOverNumber = 1;
+        match.currentOverStarted = false;
+        match.day = 1;
+        match.session = 'Morning';
+        match.updatedAt = new Date().toISOString();
+        await db.saveMatch(match);
+        if (rolloverDepth < 3) {
+          return recordDeliveryUnlocked(matchId, custom, rolloverDepth + 1);
+        }
       }
     }
 
@@ -316,13 +358,18 @@ async function recordDeliveryUnlocked(
         ? 0
         : Math.max(1, Math.min(5, Math.floor(input.extras ?? 1)));
     const totalRuns = runsOffBat + extras;
-    // Enforce cricket laws: no wicket on a wide; only run-out allowed off a no-ball.
-    const isWicket = Boolean(input.isWicket) && extraType !== 'wide';
-    const wicketType = isWicket
-      ? extraType === 'noball'
-        ? 'runout'
-        : input.wicketType || 'caught'
-      : undefined;
+    // Enforce cricket laws:
+    // - On a wide: only run-out or stumped allowed.
+    // - On a no-ball, bye, or leg-bye: only run-out allowed.
+    const requestedWicketType = input.wicketType;
+    const isWicket =
+      Boolean(input.isWicket) &&
+      (extraType === 'wide'
+        ? requestedWicketType === 'runout' || requestedWicketType === 'stumped'
+        : extraType === 'noball' || extraType === 'bye' || extraType === 'legbye'
+          ? requestedWicketType === 'runout'
+          : true);
+    const wicketType = isWicket ? requestedWicketType || 'caught' : undefined;
     const line = input.line || pick(LINES);
     const length = input.length || pick(LENGTHS);
     const shotZone = input.shotZone || (runsOffBat === 0 ? 'none' : pick(ZONES));
@@ -381,7 +428,10 @@ async function recordDeliveryUnlocked(
       isWicket,
       wicketType,
       dismissedBatter: isWicket ? match.striker : undefined,
-      fielder: isWicket && wicketType === 'caught' ? input.fielder || activeBowlTeam.players[3] : undefined,
+      fielder:
+        isWicket && (wicketType === 'caught' || wicketType === 'runout' || wicketType === 'stumped')
+          ? input.fielder || activeBowlTeam.players[3]
+          : undefined,
       line,
       length,
       shotZone,
@@ -398,6 +448,7 @@ async function recordDeliveryUnlocked(
       },
       commentary: baseCommentary,
       commentarySource: 'engine',
+      simulationCycle: activeCycle,
       timestamp: new Date().toISOString(),
     };
 
@@ -496,9 +547,9 @@ async function recordDeliveryUnlocked(
       });
     }
 
-    const allBallsNow = [...existingBalls, persistedBall];
+    const allCycleBallsNow = [...cycleBalls, persistedBall];
     const summary = computeInningsSummary(
-      allBallsNow,
+      allCycleBallsNow,
       match.currentInnings,
       activeBatTeam.name,
       activeBowlTeam.name,
@@ -558,6 +609,7 @@ async function recordDeliveryUnlocked(
         commentary: persistedBall.commentary,
       });
       broadcastToMatch(matchId, 'moment:created', moment);
+      queueWicketPush(match, persistedBall);
     } else if (persistedBall.runsOffBat === 6) {
       const moment: MomentRecord = {
         id: `mom-${matchId}-${finalSeq}`,
@@ -580,7 +632,7 @@ async function recordDeliveryUnlocked(
     // 5. Score locked predictions deterministically & atomically when over completes (10 / 3 / 0)
     let scoredPredictions = 0;
     if (overCompleted) {
-      const overBalls = allBallsNow.filter(
+      const overBalls = allCycleBallsNow.filter(
         (b) => b.innings === match!.currentInnings && b.overNumber === overNumber
       );
       const pending = await db.getPendingPredictionsForOver(
@@ -626,8 +678,10 @@ async function recordDeliveryUnlocked(
       }
     }
 
-    // 6. Non-blocking Gemini ball-data-only commentary enrichment (never delays delivery cadence)
+    // 6. Non-blocking deduplicated Gemini ball-data-only commentary enrichment (never delays delivery cadence)
     void (async () => {
+      const claimed = await claimCommentaryTask(matchId, finalSeq);
+      if (!claimed) return;
       const enriched = await generateBallCommentary(persistedBall);
       if (enriched.source === 'gemini' && enriched.text !== persistedBall.commentary) {
         await db.updateBallCommentary(matchId, finalSeq, enriched.text, 'gemini');
@@ -665,8 +719,12 @@ export async function buildMatchSnapshot(matchId: string): Promise<MatchSnapshot
     match.teams.home.code === match.bowlingTeamCode ? match.teams.home : match.teams.away;
 
   const isSim = match.source === 'simulation' || match.isDemo;
+  const activeCycle = match.simulationCycle || 1;
+  const cycleBalls = isSim
+    ? allBalls.filter((b) => (b.simulationCycle ?? 1) === activeCycle)
+    : allBalls;
   const computedCurrent = computeInningsSummary(
-    allBalls,
+    cycleBalls,
     match.currentInnings,
     activeBatTeam.name,
     activeBowlTeam.name,

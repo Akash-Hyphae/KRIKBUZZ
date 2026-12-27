@@ -1,7 +1,9 @@
 import React from 'react';
 import { ArrowRight, BarChart3, Calendar, RefreshCw, Trophy } from 'lucide-react';
 import { ApiStatusBanner } from '../components/ApiStatusBanner.tsx';
+import { MatchSearchPanel } from '../components/MatchSearchPanel.tsx';
 import { RealMatchCard } from '../components/RealMatchCard.tsx';
+import { SportScoreAttribution } from '../components/SportScoreAttribution.tsx';
 import { formatMatchDateTime, formatUpdatedAgo } from '../lib/formatters.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 
@@ -57,6 +59,7 @@ export const HomePage: React.FC<{
               Synced {formatUpdatedAgo(apiStatus.lastSuccessAt)}
             </span>
           )}
+          <SportScoreAttribution />
           <button
             type="button"
             onClick={() => void syncRealData()}
@@ -68,6 +71,8 @@ export const HomePage: React.FC<{
           </button>
         </div>
       </header>
+
+      <MatchSearchPanel onSelectMatch={(id) => openMatch(id)} />
 
       {/* API Outage / Missing Key / Rate Limit Transparency */}
       {apiStatus && apiStatus.status !== 'ok' && (

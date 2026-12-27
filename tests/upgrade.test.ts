@@ -147,16 +147,21 @@ test('Upgrade: real vs simulation isolation, prediction 409 guard, omitted winPr
     assert.equal(demoEntry.isDemo, true);
     assert.equal(allJson.matches.some((m) => m.id === 'lords-classic-archive'), false);
 
-    // 2. GET /api/matches/real never includes demo and honestly reports missing_key when unset
+    // 2. GET /api/matches/real never includes demo; SportScore is primary (no key needed) and CricketData fallback reports missing_key when unset
     const realRes = await fetch(`${baseUrl}/api/matches/real`);
     assert.equal(realRes.status, 200);
     const realJson = (await realRes.json()) as {
-      apiStatus: { status: string };
+      apiStatus: {
+        provider: string;
+        status: string;
+        providers?: { fallback?: { status: string } };
+      };
       live: Array<{ id: string }>;
       upcoming: Array<{ id: string }>;
       results: Array<{ id: string }>;
     };
-    assert.equal(realJson.apiStatus.status, 'missing_key');
+    assert.equal(realJson.apiStatus.provider, 'sportscore');
+    assert.equal(realJson.apiStatus.providers?.fallback?.status, 'missing_key');
     assert.equal([...realJson.live, ...realJson.upcoming, ...realJson.results].some((m) => m.id === 'demo'), false);
 
     // 3. Insert a synthetic provider-mapped real match directly into DB for guard tests

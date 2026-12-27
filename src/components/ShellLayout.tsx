@@ -11,8 +11,15 @@ import {
   User,
   X,
   CheckCircle2,
+  WifiOff,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { SportScoreAttribution } from './SportScoreAttribution.tsx';
+import {
+  OFFLINE_BANNER_TEXT,
+  formatSyncTimestamp,
+  listCachedMatches,
+} from '../lib/offlineCache.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 import type { PageId } from '../types.ts';
 
@@ -70,7 +77,10 @@ export const ShellLayout: React.FC<{
     signOut,
     realLive,
     apiStatus,
+    offlineSyncedAt,
+    navigate,
   } = useMatchStore();
+  const cachedMatches = isOffline ? listCachedMatches() : [];
 
   const isAdmin = user?.role === 'admin';
   const navItems: NavItemDef[] = isAdmin
@@ -151,7 +161,9 @@ export const ShellLayout: React.FC<{
               Real feed:{' '}
               <span className="font-medium text-[#173F32]">
                 {apiStatus?.status === 'ok'
-                  ? 'CricketData Connected'
+                  ? apiStatus.provider === 'sportscore'
+                    ? 'SportScore Connected'
+                    : 'CricketData Fallback'
                   : apiStatus?.status === 'missing_key'
                     ? 'Key Required'
                     : apiStatus?.status === 'rate_limited'
@@ -159,6 +171,7 @@ export const ShellLayout: React.FC<{
                       : 'Unavailable'}
               </span>
             </p>
+            <SportScoreAttribution compact />
           </div>
           <PWAInstallButton />
         </div>
@@ -261,9 +274,35 @@ export const ShellLayout: React.FC<{
         {isOffline && (
           <div
             role="status"
-            className="bg-[#B18A50] text-[#102D25] text-xs font-medium text-center py-2 px-4"
+            aria-live="polite"
+            className="bg-[#B18A50] text-[#102D25] text-xs font-medium px-4 py-2.5 border-b border-[#8D6C3A]"
           >
-            Offline mode — displaying cached verified data. Live updates resume automatically when reconnected.
+            <div className="max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2">
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span>{OFFLINE_BANNER_TEXT}</span>
+                {offlineSyncedAt && (
+                  <span className="font-mono-tabular opacity-85">
+                    · Last synced {formatSyncTimestamp(offlineSyncedAt)}
+                  </span>
+                )}
+              </span>
+              {cachedMatches.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="opacity-80">Cached:</span>
+                  {cachedMatches.slice(0, 3).map((cm) => (
+                    <button
+                      key={cm.matchId}
+                      type="button"
+                      onClick={() => navigate(cm.isDemo ? 'demo' : 'match', cm.matchId)}
+                      className="px-2 py-0.5 bg-[#102D25]/10 hover:bg-[#102D25]/20 border border-[#102D25]/25 text-[11px] font-medium cursor-pointer"
+                    >
+                      {cm.isDemo ? 'Demo Arena' : cm.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -277,6 +316,8 @@ export const ShellLayout: React.FC<{
               <span className="font-serif-editorial font-semibold text-[#173F32]">KRIKBUZZ LIVE</span>
               <span aria-hidden="true">·</span>
               <span>Real-world cricket data isolated from Demo Arena simulations</span>
+              <span aria-hidden="true">·</span>
+              <SportScoreAttribution />
             </div>
             <button
               type="button"

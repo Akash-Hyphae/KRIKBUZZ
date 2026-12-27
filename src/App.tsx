@@ -112,6 +112,19 @@ export default function App() {
     setConnectionMeta({ connectionState, lastSeq, replayedCount });
   }, [connectionState, lastSeq, replayedCount, setConnectionMeta]);
 
+  // Automatically resynchronize match data when network connectivity returns (never submits stale predictions)
+  useEffect(() => {
+    const onReconnect = () => {
+      void loadRealOverview(false);
+      if (activeStreamMatchId) {
+        void loadAllMatchData(activeStreamMatchId, false);
+      }
+      forceReconnectReplay();
+    };
+    window.addEventListener('online', onReconnect);
+    return () => window.removeEventListener('online', onReconnect);
+  }, [activeStreamMatchId, loadRealOverview, loadAllMatchData, forceReconnectReplay]);
+
   const renderPage = () => {
     switch (activePage) {
       case 'home':
@@ -172,7 +185,10 @@ export default function App() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-[11px] font-mono-tabular opacity-90">
-                Wicket alert · {wicketAlert.score} ({wicketAlert.overs} ov)
+                {wicketAlert.matchId === 'demo'
+                  ? 'Demo Arena — Simulated Wicket'
+                  : 'Wicket alert'}{' '}
+                · {wicketAlert.score} ({wicketAlert.overs} ov)
               </p>
               <p className="font-serif-editorial text-lg font-semibold mt-0.5">
                 {wicketAlert.dismissedBatter} departs

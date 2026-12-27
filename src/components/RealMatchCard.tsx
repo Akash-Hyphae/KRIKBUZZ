@@ -31,16 +31,32 @@ export const RealMatchCard: React.FC<{
   onSelect: (matchId: string) => void;
 }> = ({ match, featured = false, onSelect }) => {
   const scores = match.providerScores || [];
-  const home = match.teamInfo?.[0];
-  const away = match.teamInfo?.[1];
+  const home = match.teamInfo?.[0] || {
+    name: match.title.split(' vs ')[0] || 'Team A',
+    img: match.homeLogo || undefined,
+  };
+  const away = match.teamInfo?.[1] || {
+    name: (match.title.split(' vs ')[1] || 'Team B').split(',')[0],
+    img: match.awayLogo || undefined,
+  };
   const { dateText, timeText, tzLabel } = formatMatchDateTime(match.dateTimeGMT);
-  const homeScore = scores.find((s) =>
+  const homeScores = scores.filter((s) =>
     home?.name ? s.inning.toLowerCase().includes(home.name.toLowerCase()) : false
   );
-  const awayScore = scores.find((s) =>
+  const awayScores = scores.filter((s) =>
     away?.name ? s.inning.toLowerCase().includes(away.name.toLowerCase()) : false
   );
   const isStale = match.dataFreshness === 'stale';
+
+  const formatScoreLine = (teamScores: typeof scores) => {
+    if (teamScores.length === 0) return null;
+    return teamScores
+      .map((s) => {
+        const ov = s.oversText || String(s.o);
+        return s.superOver ? `SO ${s.r}/${s.w}` : `${s.r}/${s.w} (${ov})`;
+      })
+      .join(' & ');
+  };
 
   return (
     <button
@@ -80,27 +96,42 @@ export const RealMatchCard: React.FC<{
           )}
         </div>
 
-        <p className="text-xs text-[#777C76] truncate">{match.series}</p>
+        <div className="flex items-center gap-2 min-w-0">
+          {match.competitionLogo && (
+            <img
+              src={match.competitionLogo}
+              alt=""
+              className="w-4 h-4 rounded-sm object-contain shrink-0"
+              loading="lazy"
+            />
+          )}
+          <p className="text-xs text-[#777C76] truncate">
+            {match.series}
+            {match.country ? ` · ${match.country}` : ''}
+          </p>
+        </div>
 
-        {/* Teams & Scores */}
+        {/* Teams & Multi-Innings Scores */}
         <div className="space-y-2.5 pt-1">
           {[
-            { info: home, score: homeScore, fallbackName: match.title.split(' vs ')[0] || 'Team A' },
-            { info: away, score: awayScore, fallbackName: (match.title.split(' vs ')[1] || 'Team B').split(',')[0] },
+            { info: home, teamScores: homeScores, fallbackImg: match.homeLogo || undefined },
+            { info: away, teamScores: awayScores, fallbackImg: match.awayLogo || undefined },
           ].map((side, idx) => {
-            const name = side.info?.name || side.fallbackName;
+            const name = side.info?.name || 'TBA';
+            const scoreLine = formatScoreLine(side.teamScores);
             return (
               <div key={idx} className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <TeamCrest name={name} shortName={side.info?.shortname} img={side.info?.img} />
+                  <TeamCrest
+                    name={name}
+                    shortName={side.info?.shortname}
+                    img={side.info?.img || side.fallbackImg}
+                  />
                   <span className="text-sm font-medium text-[#202923] truncate">{name}</span>
                 </div>
-                {side.score ? (
-                  <span className="font-mono-tabular text-sm font-semibold text-[#173F32] shrink-0">
-                    {side.score.r}/{side.score.w}{' '}
-                    <span className="text-xs font-normal text-[#777C76]">
-                      ({side.score.o} ov)
-                    </span>
+                {scoreLine ? (
+                  <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-[#173F32] shrink-0 text-right">
+                    {scoreLine}
                   </span>
                 ) : (
                   <span className="font-mono-tabular text-xs text-[#777C76] shrink-0">—</span>
@@ -140,3 +171,4 @@ export const RealMatchCard: React.FC<{
     </button>
   );
 };
+

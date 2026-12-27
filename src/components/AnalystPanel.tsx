@@ -1,6 +1,23 @@
-import React, { useState } from 'react';
-import { RefreshCw, Send } from 'lucide-react';
+import React, { useCallback, useState } from 'react';
+import {
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Square,
+  Volume2,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { useOnlineStatus } from '../hooks/usePWA.ts';
+import {
+  VOICE_LANG_OPTIONS,
+  useSpeechOutput,
+  useVoiceAsk,
+  type VoiceLang,
+} from '../hooks/useVoiceAsk.ts';
 import type {
   AnalystResponse,
   CricketAnalystBriefing,
@@ -28,7 +45,10 @@ const FOCUS_OPTIONS: Array<{ value: FocusMode; label: string }> = [
   { value: 'tactical', label: 'Tactical trends' },
 ];
 
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5];
+
 export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
+  const isOnline = useOnlineStatus();
   const [tab, setTab] = useState<AiTab>('ask');
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -40,9 +60,23 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
   const [inningsNum, setInningsNum] = useState<1 | 2 | 3 | 4>(2);
   const [summary, setSummary] = useState<InningsSummaryAIResponse | null>(null);
 
+  const handleTranscript = useCallback((text: string) => {
+    setQuestion(text.slice(0, 320));
+  }, []);
+
+  const voice = useVoiceAsk({ onTranscript: handleTranscript });
+  const speech = useSpeechOutput();
+
   const submitQuestion = async (q: string) => {
     const cleaned = q.trim();
     if (!cleaned) return;
+    if (!isOnline) {
+      setError('You are offline. Ask the Match requires an active server connection.');
+      return;
+    }
+    if (voice.state === 'listening') {
+      voice.stopListening();
+    }
     setLoading(true);
     setError(null);
     try {
@@ -60,6 +94,10 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
   };
 
   const loadAnalystBriefing = async (nextFocus: FocusMode) => {
+    if (!isOnline) {
+      setError('You are offline. AI Cricket Analyst requires an active connection.');
+      return;
+    }
     setFocus(nextFocus);
     setLoading(true);
     setError(null);
@@ -77,6 +115,10 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
   };
 
   const loadInningsSummary = async (inn: 1 | 2 | 3 | 4) => {
+    if (!isOnline) {
+      setError('You are offline. Innings summary generation requires an active connection.');
+      return;
+    }
     setInningsNum(inn);
     setLoading(true);
     setError(null);
@@ -91,6 +133,29 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
       setLoading(false);
     }
   };
+
+  const buildSpeakText = (resp: AnalystResponse): string => {
+    const parts = [resp.answer];
+    if (resp.facts && resp.facts.length > 0) {
+      parts.push(`Verified facts: ${resp.facts.join('. ')}`);
+    }
+    if (resp.analysis) {
+      parts.push(`Analysis: ${resp.analysis}`);
+    }
+    return parts.join(' ');
+  };
+
+  const voiceStatusText = loading
+    ? 'Generating grounded answer...'
+    : voice.state === 'listening'
+      ? `Listening (${VOICE_LANG_OPTIONS.find((o) => o.value === voice.lang)?.label || voice.lang})... Speak your cricket question, then review or edit the transcript.`
+      : voice.state === 'processing'
+        ? 'Processing recognized speech. Review or edit your question before submitting.'
+        : voice.state === 'denied' || voice.state === 'error'
+          ? voice.errorMessage
+          : !voice.supported
+            ? 'Voice input is unavailable in this browser. Text Ask the Match remains fully available.'
+            : null;
 
   return (
     <section
@@ -121,8 +186,8 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
                 onClick={() => {
                   setTab(key);
                   setError(null);
-                  if (key === 'analyst' && !briefing) void loadAnalystBriefing(focus);
-                  if (key === 'summary' && !summary) void loadInningsSummary(inningsNum);
+                  if (key === 'analyst' && !briefing && isOnline) void loadAnalystBriefing(focus);
+                  if (key === 'summary' && !summary && isOnline) void loadInningsSummary(inningsNum);
                 }}
                 className={`px-3 py-2 text-left text-xs font-medium border transition-colors cursor-pointer ${
                   tab === key
@@ -134,6 +199,50 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
               </button>
             ))}
           </div>
+
+          {/* Optional Speech Output Controls (Never auto-plays) */}
+          {speech.supported && (
+            <div className="pt-3 border-t border-[#DDD6C7] space-y-2">
+              <p className="text-[11px] font-medium text-[#16241B] inline-flex items-center gap-1.5">
+                <Volume2 className="w-3.5 h-3.5 text-[#173F32]" />
+                Voice playback (opt-in only)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-[10px] text-[#526056] flex flex-col gap-1">
+                  Speed
+                  <select
+                    aria-label="Speech playback speed"
+                    value={speech.rate}
+                    onChange={(e) => speech.setRate(Number(e.target.value))}
+                    className="h-8 px-2 bg-[#FFFFFF] border border-[#DDD6C7] text-xs text-[#16241B]"
+                  >
+                    {SPEED_OPTIONS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}x
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {speech.voices.length > 0 && (
+                  <label className="text-[10px] text-[#526056] flex flex-col gap-1">
+                    Voice
+                    <select
+                      aria-label="Speech playback voice"
+                      value={speech.selectedVoiceURI}
+                      onChange={(e) => speech.setSelectedVoiceURI(e.target.value)}
+                      className="h-8 px-2 bg-[#FFFFFF] border border-[#DDD6C7] text-xs text-[#16241B] truncate"
+                    >
+                      {speech.voices.map((v) => (
+                        <option key={v.voiceURI} value={v.voiceURI}>
+                          {v.name} ({v.lang})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="relative h-32 overflow-hidden border border-[#DDD6C7] bg-[#EFECE2]">
@@ -150,6 +259,15 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
       </div>
 
       <div className="lg:col-span-8 p-6 flex flex-col justify-between gap-5">
+        {!isOnline && (
+          <p
+            role="status"
+            className="text-xs font-medium text-[#5D441B] bg-[#B18A50]/20 border border-[#B18A50]/40 px-3 py-2.5"
+          >
+            You are offline. Voice and text queries to Ask the Match resume when you reconnect.
+          </p>
+        )}
+
         {error && (
           <p role="alert" className="text-xs font-medium text-[#A52B32] bg-[#A52B32]/8 px-3 py-2.5">
             {error}
@@ -164,102 +282,248 @@ export const AnalystPanel: React.FC<AnalystPanelProps> = ({ matchId }) => {
                   <button
                     key={q}
                     type="button"
-                    disabled={loading}
+                    disabled={loading || !isOnline}
                     onClick={() => submitQuestion(q)}
-                    className="px-3 py-1.5 text-xs text-[#16241B] bg-[#F7F4EC] border border-[#DDD6C7] hover:bg-[#EFECE2] transition-colors text-left cursor-pointer"
+                    className="px-3 py-1.5 text-xs text-[#16241B] bg-[#F7F4EC] border border-[#DDD6C7] hover:bg-[#EFECE2] disabled:opacity-50 transition-colors text-left cursor-pointer"
                   >
                     {q}
                   </button>
                 ))}
               </div>
 
-              <div className="space-y-4 max-h-[320px] overflow-y-auto pr-1">
+              <div className="space-y-4 max-h-[340px] overflow-y-auto pr-1">
                 {history.length === 0 ? (
                   <p className="text-xs text-[#526056] py-6">
-                    Ask about top scorer, most wickets, current run rate, partnership, session score, fall of wickets, or test refusal with an external question.
+                    Ask by typing or using the microphone button (English or Hindi) about top scorer, most wickets, current run rate, partnership, session score, fall of wickets, or test refusal with an external question.
                   </p>
                 ) : (
-                  history.map((item, idx) => (
-                    <div key={idx} className="p-4 bg-[#F7F4EC] border border-[#DDD6C7] space-y-2.5">
-                      <p className="text-xs font-semibold text-[#16241B]">Q: {item.question}</p>
-                      <p className="text-sm text-[#16241B] leading-relaxed">{item.response.answer}</p>
-
-                      {item.response.facts && item.response.facts.length > 0 && (
-                        <div className="pt-2 border-t border-[#DDD6C7]/70 space-y-1">
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-[#173F32]">
-                            Verified match facts
-                          </p>
-                          <ul className="text-xs text-[#16241B] font-mono-tabular space-y-0.5">
-                            {item.response.facts.map((f, i) => (
-                              <li key={i}>• {f}</li>
-                            ))}
-                          </ul>
+                  history.map((item, idx) => {
+                    const utteranceId = `ask-${idx}`;
+                    const isThisActive = speech.activeUtteranceId === utteranceId;
+                    const textToSpeak = buildSpeakText(item.response);
+                    return (
+                      <div key={idx} className="p-4 bg-[#F7F4EC] border border-[#DDD6C7] space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-semibold text-[#16241B]">Q: {item.question}</p>
+                          {speech.supported && (
+                            <div
+                              className="flex items-center gap-1 shrink-0"
+                              role="group"
+                              aria-label="Answer audio playback controls"
+                            >
+                              {!isThisActive || speech.playbackState === 'idle' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => speech.speak(textToSpeak, utteranceId, voice.lang)}
+                                  aria-label="Listen to answer"
+                                  className="h-7 px-2 border border-[#DDD6C7] bg-[#FFFFFF] hover:border-[#173F32] text-[11px] font-medium text-[#173F32] inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Play className="w-3 h-3" />
+                                  Listen
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={speech.togglePauseResume}
+                                    aria-label={
+                                      speech.playbackState === 'paused'
+                                        ? 'Resume answer playback'
+                                        : 'Pause answer playback'
+                                    }
+                                    className="h-7 px-2 border border-[#173F32] bg-[#173F32] text-[11px] font-medium text-[#F7F4EC] inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    {speech.playbackState === 'paused' ? (
+                                      <Play className="w-3 h-3" />
+                                    ) : (
+                                      <Pause className="w-3 h-3" />
+                                    )}
+                                    {speech.playbackState === 'paused' ? 'Resume' : 'Pause'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={speech.stop}
+                                    aria-label="Stop answer playback"
+                                    className="h-7 px-2 border border-[#DDD6C7] bg-[#FFFFFF] hover:border-[#A52B32] text-[#A52B32] inline-flex items-center cursor-pointer"
+                                  >
+                                    <Square className="w-3 h-3" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => speech.replay(textToSpeak, utteranceId, voice.lang)}
+                                aria-label="Replay answer"
+                                title="Replay answer"
+                                className="h-7 px-1.5 border border-[#DDD6C7] bg-[#FFFFFF] hover:border-[#173F32] text-[#526056] hover:text-[#173F32] inline-flex items-center cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      )}
 
-                      {item.response.analysis && (
-                        <div className="pt-2 border-t border-[#DDD6C7]/70 space-y-0.5">
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-[#B18A50]">
-                            Analysis
-                          </p>
-                          <p className="text-xs text-[#526056] leading-relaxed">
-                            {item.response.analysis}
-                          </p>
-                        </div>
-                      )}
+                        <p className="text-sm text-[#16241B] leading-relaxed">{item.response.answer}</p>
 
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#526056] pt-1">
-                        <span
-                          className={
-                            item.response.refused
-                              ? 'text-[#A52B32] font-medium'
-                              : 'text-[#173F32] font-medium'
-                          }
-                        >
-                          {item.response.refused ? 'Unavailable in match DB' : 'Verified DB grounded'}
-                        </span>
-                        {item.response.citedSeqs.length > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono-tabular">
-                              Citations: {item.response.citedSeqs.map((s) => `#${s}`).join(', ')}
-                            </span>
-                          </>
+                        {item.response.facts && item.response.facts.length > 0 && (
+                          <div className="pt-2 border-t border-[#DDD6C7]/70 space-y-1">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#173F32]">
+                              Verified match facts
+                            </p>
+                            <ul className="text-xs text-[#16241B] font-mono-tabular space-y-0.5">
+                              {item.response.facts.map((f, i) => (
+                                <li key={i}>• {f}</li>
+                              ))}
+                            </ul>
+                          </div>
                         )}
-                        <span aria-hidden="true">·</span>
-                        <span>{item.response.model}</span>
+
+                        {item.response.analysis && (
+                          <div className="pt-2 border-t border-[#DDD6C7]/70 space-y-0.5">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#B18A50]">
+                              Analysis
+                            </p>
+                            <p className="text-xs text-[#526056] leading-relaxed">
+                              {item.response.analysis}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#526056] pt-1">
+                          <span
+                            className={
+                              item.response.refused
+                                ? 'text-[#A52B32] font-medium'
+                                : 'text-[#173F32] font-medium'
+                            }
+                          >
+                            {item.response.refused ? 'Unavailable in match DB' : 'Verified DB grounded'}
+                          </span>
+                          {item.response.citedSeqs.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular">
+                                Citations: {item.response.citedSeqs.map((s) => `#${s}`).join(', ')}
+                              </span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span>{item.response.model}</span>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                submitQuestion(question);
-              }}
-              className="flex items-center gap-2 pt-3 border-t border-[#EFECE2]"
-            >
-              <input
-                type="text"
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                maxLength={320}
-                placeholder="Ask a factual question about this match..."
-                aria-label="Ask the Match"
-                className="flex-1 h-11 px-3 bg-[#F7F4EC] border border-[#DDD6C7] text-sm text-[#16241B] focus:outline-none focus:border-[#173F32]"
-              />
-              <button
-                type="submit"
-                disabled={loading || !question.trim()}
-                className="h-11 px-4 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 text-[#F7F4EC] text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            <div className="pt-3 border-t border-[#EFECE2] space-y-2.5">
+              {/* Voice Language & Live State Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="voice-lang-select" className="text-[#526056]">
+                    Voice language:
+                  </label>
+                  <select
+                    id="voice-lang-select"
+                    aria-label="Voice recognition language"
+                    value={voice.lang}
+                    onChange={(e) => voice.setLang(e.target.value as VoiceLang)}
+                    disabled={!voice.supported || voice.state === 'listening'}
+                    className="h-7 px-2 bg-[#F7F4EC] border border-[#DDD6C7] text-[11px] text-[#16241B] disabled:opacity-50"
+                  >
+                    {VOICE_LANG_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <span className="text-[#526056]">
+                  Speech is transcribed locally in-browser · Audio is never saved
+                </span>
+              </div>
+
+              {voiceStatusText && (
+                <p
+                  role={voice.state === 'denied' || voice.state === 'error' ? 'alert' : 'status'}
+                  aria-live="polite"
+                  className={`text-xs px-3 py-2 border ${
+                    voice.state === 'listening'
+                      ? 'bg-[#A52B32]/10 border-[#A52B32]/40 text-[#A52B32] font-medium'
+                      : voice.state === 'denied' || voice.state === 'error'
+                        ? 'bg-[#A52B32]/8 border-[#A52B32]/30 text-[#A52B32]'
+                        : 'bg-[#F7F4EC] border-[#DDD6C7] text-[#526056]'
+                  }`}
+                >
+                  {voiceStatusText}
+                </p>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitQuestion(question);
+                }}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
               >
-                <Send className="w-3.5 h-3.5" />
-                {loading ? 'Checking...' : 'Ask'}
-              </button>
-            </form>
+                <div className="flex items-center gap-2 flex-1">
+                  <input
+                    type="text"
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    maxLength={320}
+                    placeholder="Type or speak a factual question about this match..."
+                    aria-label="Ask the Match"
+                    className="flex-1 h-11 px-3 bg-[#F7F4EC] border border-[#DDD6C7] text-sm text-[#16241B] focus:outline-none focus:border-[#173F32]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      voice.state === 'listening' ? voice.stopListening() : voice.startListening()
+                    }
+                    disabled={!voice.supported || !isOnline || loading}
+                    aria-pressed={voice.state === 'listening'}
+                    aria-label={
+                      !voice.supported
+                        ? 'Voice input unsupported in this browser'
+                        : voice.state === 'listening'
+                          ? 'Stop listening'
+                          : 'Ask with microphone'
+                    }
+                    title={
+                      !voice.supported
+                        ? 'Voice recognition is not supported in this browser'
+                        : voice.state === 'listening'
+                          ? 'Stop voice input'
+                          : 'Speak your question'
+                    }
+                    className={`h-11 min-w-[44px] px-3 border flex items-center justify-center gap-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      voice.state === 'listening'
+                        ? 'bg-[#A52B32] border-[#A52B32] text-[#FFFFFF] animate-pulse'
+                        : 'bg-[#FFFFFF] border-[#DDD6C7] text-[#173F32] hover:bg-[#EFECE2]'
+                    }`}
+                  >
+                    {voice.state === 'listening' ? (
+                      <>
+                        <MicOff className="w-4 h-4" />
+                        <span className="hidden md:inline">Stop</span>
+                      </>
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading || !isOnline || !question.trim()}
+                  className="h-11 px-4 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 text-[#F7F4EC] text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {loading ? 'Checking...' : 'Ask'}
+                </button>
+              </form>
+            </div>
           </>
         )}
 

@@ -32,6 +32,7 @@ import {
   listMatches,
   listRealMatchesOverview,
   markNotificationRead,
+  searchMatchesAndTeams,
   syncRealMatches,
 } from '../controllers/matchController.ts';
 import {
@@ -69,6 +70,7 @@ export const matchRouter = Router();
 
 matchRouter.get('/', asyncHandler(listMatches));
 matchRouter.get('/real', asyncHandler(listRealMatchesOverview));
+matchRouter.get('/search', asyncHandler(searchMatchesAndTeams));
 matchRouter.post('/sync', asyncHandler(syncRealMatches));
 matchRouter.get('/:id', validate({ params: matchIdParamsSchema }), asyncHandler(getMatchById));
 matchRouter.get(

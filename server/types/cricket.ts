@@ -79,6 +79,7 @@ export interface BallEvent {
   };
   commentary: string;
   commentarySource: 'engine' | 'gemini' | 'provider';
+  simulationCycle?: number;
   externalBallId?: string;
   hasCoordinates?: boolean;
   timestamp: string;
@@ -108,11 +109,27 @@ export interface ProviderTeamInfo {
   img?: string;
 }
 
+export type CricketProviderId = 'sportscore' | 'cricketdata';
+
+export interface ProviderIds {
+  sportscore?: string;
+  cricketdata?: string;
+}
+
+export interface ProviderInningsRaw {
+  runs: number;
+  wickets: number;
+  overs: string;
+  super_over?: boolean;
+}
+
 export interface ProviderScoreItem {
   r: number;
   w: number;
   o: number;
   inning: string;
+  oversText?: string;
+  superOver?: boolean;
 }
 
 export interface PlayingXITeam {
@@ -144,13 +161,56 @@ export interface SeriesRecord {
   lastSyncedAt: string;
 }
 
+export interface ProviderMetricsSnapshot {
+  id: CricketProviderId;
+  name: string;
+  role: 'primary' | 'fallback';
+  configured: boolean;
+  enabled: boolean;
+  status: 'ok' | 'missing_key' | 'rate_limited' | 'circuit_open' | 'unavailable';
+  message: string;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  dailyBudget: number | null;
+  localRequestsToday: number;
+  providerConfirmedHitsToday: number | null;
+  providerConfirmedLimit: number | null;
+  providerCreditsLeft: number | null;
+  remainingBudget: number | null;
+  quotaSource: 'local_estimate' | 'provider_confirmed' | 'unbounded';
+  failedRequests: number;
+  rateLimitErrors: number;
+  consecutiveFailures: number;
+  avgLatencyMs: number | null;
+  lastLatencyMs: number | null;
+  retryAfterUntil: string | null;
+  circuitState: 'closed' | 'open' | 'half_open';
+  circuitOpenUntil: string | null;
+  attributionName: string;
+  attributionUrl: string;
+}
+
+export interface CricketCacheMetrics {
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  coalescedRequests: number;
+  memoryEntries: number;
+  redisEnabled: boolean;
+}
+
 export interface CricketApiStatus {
-  provider: 'cricketdata';
+  provider: CricketProviderId;
+  primaryProvider: CricketProviderId;
+  fallbackProvider: CricketProviderId;
+  fallbackEnabled: boolean;
   configured: boolean;
   status: 'ok' | 'missing_key' | 'rate_limited' | 'unavailable';
   message: string;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
+  nextSyncAt: string | null;
   lastError: string | null;
   creditsLeft: number | null;
   currentIntervalMs: number;
@@ -159,6 +219,40 @@ export interface CricketApiStatus {
   seriesCount: number;
   consecutiveFailures: number;
   usingCachedData: boolean;
+  attributionName: string;
+  attributionUrl: string;
+  cache?: CricketCacheMetrics;
+  providers?: {
+    primary: ProviderMetricsSnapshot;
+    fallback: ProviderMetricsSnapshot;
+  };
+}
+
+export interface SportScoreSearchResult {
+  query: string;
+  provider: 'sportscore';
+  teams: Array<{ name: string; slug: string; logo: string; url: string }>;
+  competitions: Array<{ name: string; slug: string; logo: string; url: string }>;
+  matches: MatchRecord[];
+  attributionName: string;
+  attributionUrl: string;
+}
+
+export interface SportScoreTeamResult {
+  provider: 'sportscore';
+  team: {
+    name: string;
+    slug: string;
+    logo: string;
+    country?: string;
+    countryLogo?: string;
+    url?: string;
+  };
+  squad: Array<{ name?: string; role?: string }>;
+  matches: MatchRecord[];
+  updated?: string | null;
+  attributionName: string;
+  attributionUrl: string;
 }
 
 export interface BattingLine {
@@ -296,6 +390,20 @@ export interface MatchRecord {
   source: MatchSource;
   provider: string;
   externalMatchId: string | null;
+  providerIds?: ProviderIds;
+  slug?: string | null;
+  homeLogo?: string | null;
+  awayLogo?: string | null;
+  homeSlug?: string | null;
+  awaySlug?: string | null;
+  competitionLogo?: string | null;
+  competitionSlug?: string | null;
+  country?: string | null;
+  coverageMlive?: boolean;
+  liveMinute?: string | null;
+  winner?: string | null;
+  homeInningsRaw?: ProviderInningsRaw[];
+  awayInningsRaw?: ProviderInningsRaw[];
   lastSyncedAt: string | null;
   dataFreshness: DataFreshness;
   disclaimer: string;
@@ -324,6 +432,7 @@ export interface MatchRecord {
   totalLegalBallsCurrent: number;
   currentOverNumber: number; // 1-indexed over currently underway or next to start
   currentOverStarted: boolean; // locks predictions for currentOverNumber once first ball bowled
+  simulationCycle?: number;
   pitchNotes: string;
   inningsHistory: InningsSummary[];
   updatedAt: string;
@@ -347,6 +456,7 @@ export interface PredictionRecord {
   resultLabel?: string;
   createdAt: string;
   scoredAt?: string;
+  simulationCycle?: number;
 }
 
 export interface LeaderboardEntry {
@@ -524,4 +634,36 @@ export interface PaginationMeta {
   totalPages: number;
   hasMore: boolean;
   nextCursor?: string | number | null;
+}
+
+export interface PushPreferences {
+  wickets: boolean;
+  matchStart: boolean;
+  inningsComplete: boolean;
+  matchResult: boolean;
+}
+
+export interface PushSubscriptionRecord {
+  id: string;
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  userId?: string | null;
+  followedMatches: string[];
+  isDemoEnabled: boolean; // Must default to false; explicit opt-in only
+  preferences: PushPreferences;
+  userAgent?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PushDeliveryLogRecord {
+  id: string;
+  matchId: string;
+  eventKey: string;
+  endpoint: string;
+  seq?: number | null;
+  createdAt: string;
 }

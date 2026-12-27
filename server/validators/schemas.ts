@@ -78,11 +78,30 @@ export const muteParamsSchema = z.object({
   targetUserId: z.string().trim().min(1).max(120),
 });
 
-export const predictionSchema = z.object({
-  innings: z.number().int().min(1).max(4).optional(),
-  overNumber: z.number().int().min(1).max(450),
-  bucket: z.enum(['0-5', '6-10', '11+']),
-});
+export const predictionSchema = z
+  .object({
+    innings: z.number().int().min(1).max(4).optional(),
+    over: z.number().int().min(1).max(450).optional(),
+    overNumber: z.number().int().min(1).max(450).optional(),
+    bucket: z.enum(['0-5', '6-10', '11+']),
+  })
+  .superRefine((data, ctx) => {
+    if (data.over === undefined && data.overNumber === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['over'],
+        message: 'A valid integer over number (over or overNumber) is required.',
+      });
+      return;
+    }
+    if (data.over !== undefined && data.overNumber !== undefined && data.over !== data.overNumber) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['over'],
+        message: 'Conflicting values supplied for over and overNumber.',
+      });
+    }
+  });
 
 export const chatBodySchema = z.object({
   text: z.string().trim().min(1).max(400),
@@ -114,20 +133,22 @@ export const analystBodySchema = z.object({
   question: z.string().trim().max(320).optional(),
 });
 
-export const simulateSchema = z.object({
-  action: z.enum(['start', 'stop', 'step', 'interval', 'reset']),
-  intervalMs: z.number().int().min(800).max(3000).optional(),
-  ball: z
-    .object({
-      runsOffBat: z.number().int().min(0).max(6).optional(),
-      extraType: z.enum(['none', 'wide', 'noball', 'bye', 'legbye']).optional(),
-      extras: z.number().int().min(0).max(5).optional(),
-      isWicket: z.boolean().optional(),
-      wicketType: z.enum(['bowled', 'caught', 'lbw', 'runout', 'stumped']).optional(),
-      commentary: z.string().trim().max(220).optional(),
-    })
-    .optional(),
-});
+export const simulateSchema = z
+  .object({
+    action: z.enum(['start', 'stop', 'step', 'interval', 'reset']).default('step'),
+    intervalMs: z.number().int().min(800).max(3000).optional(),
+    ball: z
+      .object({
+        runsOffBat: z.number().int().min(0).max(6).optional(),
+        extraType: z.enum(['none', 'wide', 'noball', 'bye', 'legbye']).optional(),
+        extras: z.number().int().min(0).max(5).optional(),
+        isWicket: z.boolean().optional(),
+        wicketType: z.enum(['bowled', 'caught', 'lbw', 'runout', 'stumped']).optional(),
+        commentary: z.string().trim().max(220).optional(),
+      })
+      .optional(),
+  })
+  .default({ action: 'step' });
 
 export const whatIfSchema = z.object({
   oversToSimulate: z.number().int().min(1).max(90),

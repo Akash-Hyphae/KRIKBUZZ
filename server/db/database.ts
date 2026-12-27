@@ -19,6 +19,8 @@ import {
   NotificationModel,
   PlayerModel,
   PredictionModel,
+  PushDeliveryLogModel,
+  PushSubscriptionModel,
   SeriesModel,
   UserModel,
 } from '../models/index.ts';
@@ -41,6 +43,9 @@ import type {
   PaginationMeta,
   PlayerRecord,
   PredictionRecord,
+  PushDeliveryLogRecord,
+  PushPreferences,
+  PushSubscriptionRecord,
   SeriesRecord,
   UserRecord,
 } from '../types/cricket.ts';
@@ -68,6 +73,8 @@ interface LocalStoreShape {
   pulses: FanPulseState[];
   auditLogs: AuditLogRecord[];
   series: SeriesRecord[];
+  pushSubscriptions: PushSubscriptionRecord[];
+  pushDeliveryLogs: PushDeliveryLogRecord[];
 }
 
 export type StorageMode = 'mongodb' | 'local-fallback';
@@ -189,6 +196,8 @@ class KrikbuzzDatabase {
     pulses: [],
     auditLogs: [],
     series: [],
+    pushSubscriptions: [],
+    pushDeliveryLogs: [],
   };
 
   getMode(): StorageMode {
@@ -226,6 +235,8 @@ class KrikbuzzDatabase {
           FanReactionModel.syncIndexes().catch(() => undefined),
           NotificationModel.syncIndexes().catch(() => undefined),
           SeriesModel.syncIndexes().catch(() => undefined),
+          PushSubscriptionModel.syncIndexes().catch(() => undefined),
+          PushDeliveryLogModel.syncIndexes().catch(() => undefined),
         ]);
         this.initialized = true;
         console.log('[db] Connected to MongoDB via Mongoose');
@@ -271,6 +282,8 @@ class KrikbuzzDatabase {
           pulses: parsed.pulses || [],
           auditLogs: parsed.auditLogs || [],
           series: parsed.series || [],
+          pushSubscriptions: parsed.pushSubscriptions || [],
+          pushDeliveryLogs: parsed.pushDeliveryLogs || [],
         };
       }
     } catch {
@@ -441,51 +454,60 @@ class KrikbuzzDatabase {
   }
 
   async resetDemoMatch(): Promise<MatchRecord> {
+    const existing = await this.getMatch('demo');
+    const prevCycle = existing?.simulationCycle || 1;
+    const preservedSeq = existing?.latestSeq || 0;
+    const nextCycle = prevCycle + 1;
+
+    await this.archivePredictionsForCycle('demo', prevCycle);
+
     const seed = createSeedDemoData();
-    const demoMatch = seed.matches.find((m) => m.id === 'demo')!;
-    const demoBalls = seed.balls;
-    const demoCommentary = buildCommentaryFromBalls(demoBalls);
-    const demoInnings = buildInningsFromSeed([demoMatch], demoBalls);
-    const demoMoments = seed.moments;
-    const demoPulse = seed.pulses[0];
+    const baseDemo = seed.matches.find((m) => m.id === 'demo')!;
+    const homeTeam = existing?.teams?.home || baseDemo.teams.home;
+    const awayTeam = existing?.teams?.away || baseDemo.teams.away;
+
+    const nextMatch: MatchRecord = {
+      ...baseDemo,
+      teams: { home: homeTeam, away: awayTeam },
+      simulationCycle: nextCycle,
+      latestSeq: preservedSeq,
+      inningsHistory: [],
+      currentInnings: 1,
+      target: null,
+      battingTeamCode: homeTeam.code,
+      bowlingTeamCode: awayTeam.code,
+      striker: homeTeam.players[0],
+      nonStriker: homeTeam.players[1],
+      nextBatterIndex: 2,
+      currentBowler: awayTeam.bowlers[0],
+      lastBowler: awayTeam.bowlers[1],
+      totalLegalBallsCurrent: 0,
+      currentOverNumber: 1,
+      currentOverStarted: false,
+      day: 1,
+      session: 'Morning',
+      status: 'live',
+      updatedAt: new Date().toISOString(),
+    };
 
     if (this.mode === 'mongodb') {
-      await BallModel.deleteMany({ matchId: 'demo' });
-      await CommentaryModel.deleteMany({ matchId: 'demo' });
-      await InningsModel.deleteMany({ matchId: 'demo' });
-      await MomentModel.deleteMany({ matchId: 'demo' });
-      await NotificationModel.deleteMany({ matchId: 'demo' });
-      await FanReactionModel.deleteMany({ matchId: 'demo' });
-      await PredictionModel.deleteMany({ matchId: 'demo', id: { $not: /^pred-seed-/ } });
-      await MatchModel.findOneAndUpdate({ id: 'demo' }, { $set: demoMatch }, { upsert: true });
-      await InningsModel.insertMany(demoInnings);
-      await BallModel.insertMany(demoBalls);
-      await CommentaryModel.insertMany(demoCommentary);
-      await MomentModel.insertMany(demoMoments);
-      await FanPulseModel.findOneAndUpdate({ matchId: 'demo' }, { $set: demoPulse }, { upsert: true });
+      await MatchModel.findOneAndUpdate({ id: 'demo' }, { $set: nextMatch }, { upsert: true });
       await CounterModel.findOneAndUpdate(
         { _id: 'ball-seq:demo' },
-        { $set: { seq: demoBalls.length } },
+        { $max: { seq: preservedSeq } },
         { upsert: true }
       );
-      return demoMatch;
+      return nextMatch;
     }
 
     return this.localMutex.run(() => {
-      this.local.balls = this.local.balls.filter((b) => b.matchId !== 'demo').concat(demoBalls);
-      this.local.commentary = this.local.commentary.filter((c) => c.matchId !== 'demo').concat(demoCommentary);
-      this.local.innings = this.local.innings.filter((i) => i.matchId !== 'demo').concat(demoInnings);
-      this.local.moments = this.local.moments.filter((m) => m.matchId !== 'demo').concat(demoMoments);
-      this.local.notifications = this.local.notifications.filter((n) => n.matchId !== 'demo');
-      this.local.fanReactions = this.local.fanReactions.filter((r) => r.matchId !== 'demo');
-      this.local.matches = this.local.matches.map((m) => (m.id === 'demo' ? demoMatch : m));
-      this.local.pulses = this.local.pulses.filter((p) => p.matchId !== 'demo').concat(demoPulse);
-      this.local.predictions = this.local.predictions.filter(
-        (p) => p.matchId !== 'demo' || p.id.startsWith('pred-seed-')
+      this.local.matches = this.local.matches.map((m) => (m.id === 'demo' ? nextMatch : m));
+      this.local.counters['ball-seq:demo'] = Math.max(
+        this.local.counters['ball-seq:demo'] || 0,
+        preservedSeq
       );
-      this.local.counters['ball-seq:demo'] = demoBalls.length;
       this.flushLocalNow();
-      return demoMatch;
+      return nextMatch;
     });
   }
 
@@ -747,6 +769,33 @@ class KrikbuzzDatabase {
       this.local.predictions.push(structuredClone(pred));
       this.schedulePersistLocal();
       return pred;
+    });
+  }
+
+  /**
+   * Moves completed-cycle predictions to a cycle-scoped matchId key (e.g. "demo#cycle-1")
+   * so historical predictions remain preserved while the next cycle starts cleanly without
+   * violating the unique (matchId, userId, innings, overNumber) index.
+   */
+  async archivePredictionsForCycle(matchId: string, cycle: number): Promise<void> {
+    const archiveKey = `${matchId}#cycle-${cycle}`;
+    if (this.mode === 'mongodb') {
+      await PredictionModel.updateMany(
+        { matchId },
+        { $set: { matchId: archiveKey, simulationCycle: cycle } }
+      ).catch(() => undefined);
+      return;
+    }
+    await this.localMutex.run(() => {
+      let changed = false;
+      for (const p of this.local.predictions) {
+        if (p.matchId === matchId) {
+          p.matchId = archiveKey;
+          p.simulationCycle = p.simulationCycle || cycle;
+          changed = true;
+        }
+      }
+      if (changed) this.schedulePersistLocal();
     });
   }
 
@@ -1585,6 +1634,255 @@ class KrikbuzzDatabase {
         (found as UserRecord & { lastLoginAt?: string }).lastLoginAt = now;
         this.schedulePersistLocal();
       }
+    });
+  }
+
+  // ── Web Push Subscriptions & Deduplication ──────────────────────────────
+  async upsertPushSubscription(input: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    userId?: string | null;
+    followedMatches?: string[];
+    isDemoEnabled?: boolean;
+    preferences?: Partial<PushPreferences>;
+    userAgent?: string | null;
+  }): Promise<PushSubscriptionRecord> {
+    const now = new Date().toISOString();
+    const cleanMatches = Array.from(
+      new Set((input.followedMatches || []).map((m) => String(m).trim()).filter(Boolean))
+    );
+
+    if (this.mode === 'mongodb') {
+      const existing = (await PushSubscriptionModel.findOne({
+        endpoint: input.endpoint,
+      }).lean()) as unknown as PushSubscriptionRecord | null;
+
+      const mergedPrefs: PushPreferences = {
+        wickets: input.preferences?.wickets ?? existing?.preferences?.wickets ?? true,
+        matchStart: input.preferences?.matchStart ?? existing?.preferences?.matchStart ?? false,
+        inningsComplete:
+          input.preferences?.inningsComplete ?? existing?.preferences?.inningsComplete ?? false,
+        matchResult: input.preferences?.matchResult ?? existing?.preferences?.matchResult ?? false,
+      };
+      const mergedMatches = existing
+        ? Array.from(new Set([...(existing.followedMatches || []), ...cleanMatches]))
+        : cleanMatches;
+
+      const doc = (await PushSubscriptionModel.findOneAndUpdate(
+        { endpoint: input.endpoint },
+        {
+          $set: {
+            keys: input.keys,
+            userId: input.userId ?? existing?.userId ?? null,
+            followedMatches: mergedMatches,
+            // Demo Arena push alerts NEVER enable automatically unless explicitly opted in
+            isDemoEnabled: input.isDemoEnabled ?? existing?.isDemoEnabled ?? false,
+            preferences: mergedPrefs,
+            userAgent: input.userAgent ?? existing?.userAgent ?? null,
+            updatedAt: now,
+          },
+          $setOnInsert: {
+            id: `psub-${crypto.randomUUID()}`,
+            endpoint: input.endpoint,
+            createdAt: now,
+          },
+        },
+        { upsert: true, returnDocument: 'after' }
+      ).lean()) as unknown as PushSubscriptionRecord;
+      return doc;
+    }
+
+    return this.localMutex.run(() => {
+      const existing = this.local.pushSubscriptions.find((s) => s.endpoint === input.endpoint);
+      if (existing) {
+        existing.keys = input.keys;
+        existing.userId = input.userId ?? existing.userId ?? null;
+        existing.followedMatches = Array.from(
+          new Set([...existing.followedMatches, ...cleanMatches])
+        );
+        if (input.isDemoEnabled !== undefined) {
+          existing.isDemoEnabled = input.isDemoEnabled;
+        }
+        if (input.preferences) {
+          existing.preferences = { ...existing.preferences, ...input.preferences };
+        }
+        existing.userAgent = input.userAgent ?? existing.userAgent ?? null;
+        existing.updatedAt = now;
+        this.schedulePersistLocal();
+        return structuredClone(existing);
+      }
+
+      const record: PushSubscriptionRecord = {
+        id: `psub-${crypto.randomUUID()}`,
+        endpoint: input.endpoint,
+        keys: input.keys,
+        userId: input.userId ?? null,
+        followedMatches: cleanMatches,
+        isDemoEnabled: input.isDemoEnabled === true,
+        preferences: {
+          wickets: input.preferences?.wickets ?? true,
+          matchStart: input.preferences?.matchStart ?? false,
+          inningsComplete: input.preferences?.inningsComplete ?? false,
+          matchResult: input.preferences?.matchResult ?? false,
+        },
+        userAgent: input.userAgent ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.local.pushSubscriptions.push(record);
+      this.schedulePersistLocal();
+      return structuredClone(record);
+    });
+  }
+
+  async getPushSubscriptionByEndpoint(endpoint: string): Promise<PushSubscriptionRecord | null> {
+    if (this.mode === 'mongodb') {
+      const doc = await PushSubscriptionModel.findOne({ endpoint }).lean();
+      return (doc as unknown as PushSubscriptionRecord | null) || null;
+    }
+    const found = this.local.pushSubscriptions.find((s) => s.endpoint === endpoint);
+    return found ? structuredClone(found) : null;
+  }
+
+  async deletePushSubscription(endpoint: string): Promise<boolean> {
+    if (this.mode === 'mongodb') {
+      const res = await PushSubscriptionModel.deleteOne({ endpoint });
+      return (res.deletedCount || 0) > 0;
+    }
+    return this.localMutex.run(() => {
+      const before = this.local.pushSubscriptions.length;
+      this.local.pushSubscriptions = this.local.pushSubscriptions.filter(
+        (s) => s.endpoint !== endpoint
+      );
+      const removed = this.local.pushSubscriptions.length < before;
+      if (removed) this.schedulePersistLocal();
+      return removed;
+    });
+  }
+
+  async updatePushPreferences(
+    endpoint: string,
+    patch: {
+      followedMatches?: string[];
+      followMatchId?: string;
+      unfollowMatchId?: string;
+      isDemoEnabled?: boolean;
+      preferences?: Partial<PushPreferences>;
+    }
+  ): Promise<PushSubscriptionRecord | null> {
+    const existing = await this.getPushSubscriptionByEndpoint(endpoint);
+    if (!existing) return null;
+
+    let nextMatches = patch.followedMatches
+      ? Array.from(new Set(patch.followedMatches.map((m) => m.trim()).filter(Boolean)))
+      : [...existing.followedMatches];
+    if (patch.followMatchId && !nextMatches.includes(patch.followMatchId)) {
+      nextMatches.push(patch.followMatchId);
+    }
+    if (patch.unfollowMatchId) {
+      nextMatches = nextMatches.filter((m) => m !== patch.unfollowMatchId);
+    }
+    const nextPrefs: PushPreferences = {
+      ...existing.preferences,
+      ...(patch.preferences || {}),
+    };
+    const nextDemo =
+      patch.isDemoEnabled !== undefined ? patch.isDemoEnabled : existing.isDemoEnabled;
+    const now = new Date().toISOString();
+
+    if (this.mode === 'mongodb') {
+      const updated = await PushSubscriptionModel.findOneAndUpdate(
+        { endpoint },
+        {
+          $set: {
+            followedMatches: nextMatches,
+            isDemoEnabled: nextDemo,
+            preferences: nextPrefs,
+            updatedAt: now,
+          },
+        },
+        { returnDocument: 'after' }
+      ).lean();
+      return (updated as unknown as PushSubscriptionRecord | null) || null;
+    }
+
+    return this.localMutex.run(() => {
+      const found = this.local.pushSubscriptions.find((s) => s.endpoint === endpoint);
+      if (!found) return null;
+      found.followedMatches = nextMatches;
+      found.isDemoEnabled = nextDemo;
+      found.preferences = nextPrefs;
+      found.updatedAt = now;
+      this.schedulePersistLocal();
+      return structuredClone(found);
+    });
+  }
+
+  async listPushSubscriptionsForMatch(
+    matchId: string,
+    isDemo: boolean,
+    prefKey: keyof PushPreferences
+  ): Promise<PushSubscriptionRecord[]> {
+    if (this.mode === 'mongodb') {
+      const filter: Record<string, unknown> = {
+        followedMatches: matchId,
+        [`preferences.${prefKey}`]: true,
+      };
+      if (isDemo) {
+        filter.isDemoEnabled = true;
+      }
+      const docs = await PushSubscriptionModel.find(filter).lean();
+      return docs as unknown as PushSubscriptionRecord[];
+    }
+    return this.local.pushSubscriptions
+      .filter((s) => {
+        if (!s.followedMatches.includes(matchId)) return false;
+        if (!s.preferences?.[prefKey]) return false;
+        if (isDemo && !s.isDemoEnabled) return false;
+        return true;
+      })
+      .map((s) => structuredClone(s));
+  }
+
+  async claimPushDelivery(
+    matchId: string,
+    eventKey: string,
+    endpoint: string,
+    seq?: number | null
+  ): Promise<boolean> {
+    if (this.mode === 'mongodb') {
+      try {
+        await PushDeliveryLogModel.create({
+          id: `pdl-${crypto.randomUUID()}`,
+          matchId,
+          eventKey,
+          endpoint,
+          seq: seq ?? null,
+        });
+        return true;
+      } catch (err) {
+        if ((err as { code?: number }).code === 11000) return false;
+        throw err;
+      }
+    }
+    return this.localMutex.run(() => {
+      const exists = this.local.pushDeliveryLogs.some(
+        (l) => l.matchId === matchId && l.eventKey === eventKey && l.endpoint === endpoint
+      );
+      if (exists) return false;
+      this.local.pushDeliveryLogs.push({
+        id: `pdl-${crypto.randomUUID()}`,
+        matchId,
+        eventKey,
+        endpoint,
+        seq: seq ?? null,
+        createdAt: new Date().toISOString(),
+      });
+      if (this.local.pushDeliveryLogs.length > 2000) {
+        this.local.pushDeliveryLogs = this.local.pushDeliveryLogs.slice(-2000);
+      }
+      this.schedulePersistLocal();
+      return true;
     });
   }
 

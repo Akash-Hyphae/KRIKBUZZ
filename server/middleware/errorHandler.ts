@@ -1,5 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { ZodError } from 'zod';
+import { env } from '../config/env.ts';
 
 export class AppError extends Error {
   status: number;
@@ -101,11 +102,17 @@ export function errorHandler(
   if (status >= 500) {
     console.error('[error]', maybeErr?.message || err);
   }
+  const safeMessage =
+    status >= 500 && env.isProd
+      ? status === 503
+        ? 'Service temporarily unavailable.'
+        : 'Internal server error.'
+      : maybeErr?.message || 'Internal server error.';
   res.status(status).json({
     success: false,
     status,
     code: status === 503 ? 'SERVICE_UNAVAILABLE' : status >= 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR',
-    error: maybeErr?.message || 'Internal server error.',
+    error: safeMessage,
     timestamp,
   });
 }

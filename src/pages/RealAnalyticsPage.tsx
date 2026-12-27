@@ -1,6 +1,7 @@
 import React from 'react';
 import { BarChart3, ArrowRight } from 'lucide-react';
 import { ApiStatusBanner } from '../components/ApiStatusBanner.tsx';
+import { SportScoreAttribution } from '../components/SportScoreAttribution.tsx';
 import { getStatusBadgeStyle, formatUpdatedAgo } from '../lib/formatters.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 
@@ -36,6 +37,9 @@ export const RealAnalyticsPage: React.FC = () => {
         <p className="text-sm text-[#777C76] max-w-2xl">
           Match DNA, over-by-over momentum, and scoring breakdowns computed strictly from verified provider deliveries. Synthetic shot coordinates and artificial win probabilities are never fabricated.
         </p>
+        <div className="pt-1">
+          <SportScoreAttribution />
+        </div>
       </header>
 
       {apiStatus && apiStatus.status !== 'ok' && (

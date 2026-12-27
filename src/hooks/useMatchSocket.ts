@@ -64,12 +64,27 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
   const callbacksRef = useRef(opts);
   callbacksRef.current = opts;
 
+  const storageKey = opts.matchId ? `krikbuzz:lastSeq:${opts.matchId}` : null;
+
+  const persistLastSeq = useCallback(
+    (seq: number) => {
+      if (!storageKey || !Number.isFinite(seq) || seq < 0) return;
+      try {
+        window.localStorage.setItem(storageKey, String(Math.floor(seq)));
+      } catch {
+        // Ignore storage quota/privacy mode errors
+      }
+    },
+    [storageKey]
+  );
+
   useEffect(() => {
     if (opts.initialSinceSeq > lastSeqRef.current) {
       lastSeqRef.current = opts.initialSinceSeq;
       setLastSeq(opts.initialSinceSeq);
+      persistLastSeq(opts.initialSinceSeq);
     }
-  }, [opts.initialSinceSeq]);
+  }, [opts.initialSinceSeq, persistLastSeq]);
 
   const forceReconnectReplay = useCallback(() => {
     const ws = wsRef.current;
@@ -86,9 +101,20 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
     }
 
     let disposed = false;
+    let restoredSeq = opts.initialSinceSeq;
+    if (storageKey) {
+      try {
+        const stored = Number(window.localStorage.getItem(storageKey) || 0);
+        if (Number.isInteger(stored) && stored > restoredSeq) {
+          restoredSeq = stored;
+        }
+      } catch {
+        // ignore
+      }
+    }
     seenSeqsRef.current = new Set();
-    lastSeqRef.current = opts.initialSinceSeq;
-    setLastSeq(opts.initialSinceSeq);
+    lastSeqRef.current = restoredSeq;
+    setLastSeq(restoredSeq);
     setReplayedCount(0);
     retryAttemptRef.current = 0;
 
@@ -148,11 +174,25 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
             break;
           case 'ball': {
             const ball = payload as unknown as BallEvent & { source?: 'replay' | 'live' };
-            if (typeof ball.seq !== 'number' || seenSeqsRef.current.has(ball.seq)) return;
+            if (typeof ball.seq !== 'number' || !Number.isInteger(ball.seq)) return;
+            if (seenSeqsRef.current.has(ball.seq)) return;
+
+            // Detect live sequence gaps and trigger automatic replay recovery from last contiguous seq
+            if (
+              ball.source === 'live' &&
+              lastSeqRef.current > 0 &&
+              ball.seq > lastSeqRef.current + 1 &&
+              ws.readyState === WebSocket.OPEN
+            ) {
+              setConnectionState('replaying');
+              ws.send(JSON.stringify({ type: 'replay:request', since: lastSeqRef.current }));
+            }
+
             seenSeqsRef.current.add(ball.seq);
             if (ball.seq > lastSeqRef.current) {
               lastSeqRef.current = ball.seq;
               setLastSeq(ball.seq);
+              persistLastSeq(ball.seq);
             }
             if (ball.source === 'replay') {
               setReplayedCount((c) => c + 1);
@@ -165,6 +205,7 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
             if (lastReplayedSeq > lastSeqRef.current) {
               lastSeqRef.current = lastReplayedSeq;
               setLastSeq(lastReplayedSeq);
+              persistLastSeq(lastReplayedSeq);
             }
             setConnectionState('live');
             break;
@@ -211,12 +252,17 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
               payload as unknown as MatchSnapshotResponse['simulator']
             );
             break;
-          case 'match:reset':
+          case 'match:reset': {
+            const nextSeq = Number(payload.latestSeq ?? 0);
             seenSeqsRef.current.clear();
-            lastSeqRef.current = 0;
-            setLastSeq(0);
+            if (Number.isInteger(nextSeq) && nextSeq > lastSeqRef.current) {
+              lastSeqRef.current = nextSeq;
+              setLastSeq(nextSeq);
+              persistLastSeq(nextSeq);
+            }
             callbacksRef.current.onMatchReset();
             break;
+          }
           case 'matches:updated':
             callbacksRef.current.onMatchesUpdated?.();
             break;

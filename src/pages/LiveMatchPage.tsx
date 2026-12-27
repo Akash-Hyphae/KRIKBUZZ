@@ -86,6 +86,13 @@ export const LiveMatchPage: React.FC<{
   const balPct = Math.max(0, 100 - batPct - bowlPct);
 
   const submitQuickPrediction = async () => {
+    if (isOffline) {
+      setPredMsg({
+        type: 'err',
+        text: 'Offline — predictions are disabled and are never auto-submitted on reconnect.',
+      });
+      return;
+    }
     if (!authToken) {
       openAuth('login');
       return;
@@ -99,7 +106,7 @@ export const LiveMatchPage: React.FC<{
           method: 'POST',
           body: JSON.stringify({
             innings: match.currentInnings,
-            overNumber: nextOpenOver,
+            over: nextOpenOver,
             bucket,
           }),
         },
@@ -393,9 +400,9 @@ export const LiveMatchPage: React.FC<{
                 <button
                   key={opt}
                   type="button"
-                  disabled={Boolean(existingNextPred)}
+                  disabled={isOffline || Boolean(existingNextPred)}
                   onClick={() => setBucket(opt)}
-                  className={`py-3 text-center font-mono-tabular text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                  className={`py-3 text-center font-mono-tabular text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                     bucket === opt
                       ? 'bg-[#173F32] text-[#F7F5EF] border-[#173F32]'
                       : 'bg-[#F7F5EF] text-[#16211C] border-[#DCD6C8] hover:bg-[#EEEAE0]'
@@ -422,17 +429,19 @@ export const LiveMatchPage: React.FC<{
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={predBusy || Boolean(existingNextPred)}
+                disabled={isOffline || predBusy || Boolean(existingNextPred)}
                 onClick={submitQuickPrediction}
-                className="flex-1 h-10 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 text-[#F7F5EF] text-xs font-medium transition-colors cursor-pointer"
+                className="flex-1 h-10 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-55 disabled:cursor-not-allowed text-[#F7F5EF] text-xs font-medium transition-colors cursor-pointer"
               >
-                {existingNextPred
-                  ? `Locked: ${existingNextPred.bucket}`
-                  : user
-                    ? predBusy
-                      ? 'Saving...'
-                      : `Lock ${bucket} runs`
-                    : 'Sign in to predict'}
+                {isOffline
+                  ? 'Offline — disabled'
+                  : existingNextPred
+                    ? `Locked: ${existingNextPred.bucket}`
+                    : user
+                      ? predBusy
+                        ? 'Saving...'
+                        : `Lock ${bucket} runs`
+                      : 'Sign in to predict'}
               </button>
               <button
                 type="button"

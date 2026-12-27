@@ -260,6 +260,119 @@ export function computeInningsSummary(
   };
 }
 
+export interface TestMatchLeadTrail {
+  battingTeam: string;
+  bowlingTeam: string;
+  battingTotal: number;
+  bowlingTotal: number;
+  diff: number; // positive = battingTeam leads, negative = battingTeam trails
+  status: 'level' | 'lead' | 'trail' | 'target_remaining' | 'target_chased';
+  target: number | null;
+  runsNeeded: number | null;
+  label: string;
+}
+
+/**
+ * Computes deterministic Test match lead, trail, or 4th-innings chase state
+ * from persisted completed innings summaries and the active innings summary.
+ */
+export function computeTestMatchLeadTrail(
+  inningsHistory: InningsSummary[],
+  currentInnings: InningsSummary,
+  target: number | null = null
+): TestMatchLeadTrail {
+  const sumTeam = (team: string) =>
+    inningsHistory
+      .filter((inn) => inn.innings !== currentInnings.innings && inn.battingTeam === team)
+      .reduce((sum, inn) => sum + inn.runs, 0);
+
+  const battingTotal = sumTeam(currentInnings.battingTeam) + currentInnings.runs;
+  const bowlingTotal = sumTeam(currentInnings.bowlingTeam);
+  const diff = battingTotal - bowlingTotal;
+
+  if (currentInnings.innings === 4 && target !== null && target > 0) {
+    const runsNeeded = target - currentInnings.runs;
+    if (runsNeeded <= 0) {
+      return {
+        battingTeam: currentInnings.battingTeam,
+        bowlingTeam: currentInnings.bowlingTeam,
+        battingTotal,
+        bowlingTotal,
+        diff,
+        status: 'target_chased',
+        target,
+        runsNeeded: 0,
+        label: `${currentInnings.battingTeam} reached the target of ${target}`,
+      };
+    }
+    return {
+      battingTeam: currentInnings.battingTeam,
+      bowlingTeam: currentInnings.bowlingTeam,
+      battingTotal,
+      bowlingTotal,
+      diff,
+      status: 'target_remaining',
+      target,
+      runsNeeded,
+      label: `${currentInnings.battingTeam} need ${runsNeeded} runs to win`,
+    };
+  }
+
+  if (currentInnings.innings === 1 && inningsHistory.length === 0) {
+    return {
+      battingTeam: currentInnings.battingTeam,
+      bowlingTeam: currentInnings.bowlingTeam,
+      battingTotal,
+      bowlingTotal,
+      diff,
+      status: 'lead',
+      target: null,
+      runsNeeded: null,
+      label: `${currentInnings.battingTeam} batting first`,
+    };
+  }
+
+  if (diff === 0) {
+    return {
+      battingTeam: currentInnings.battingTeam,
+      bowlingTeam: currentInnings.bowlingTeam,
+      battingTotal,
+      bowlingTotal,
+      diff: 0,
+      status: 'level',
+      target: null,
+      runsNeeded: null,
+      label: 'Scores are level',
+    };
+  }
+
+  if (diff > 0) {
+    return {
+      battingTeam: currentInnings.battingTeam,
+      bowlingTeam: currentInnings.bowlingTeam,
+      battingTotal,
+      bowlingTotal,
+      diff,
+      status: 'lead',
+      target: null,
+      runsNeeded: null,
+      label: `${currentInnings.battingTeam} lead by ${diff} runs`,
+    };
+  }
+
+  return {
+    battingTeam: currentInnings.battingTeam,
+    bowlingTeam: currentInnings.bowlingTeam,
+    battingTotal,
+    bowlingTotal,
+    diff,
+    status: 'trail',
+    target: null,
+    runsNeeded: null,
+    label: `${currentInnings.battingTeam} trail by ${Math.abs(diff)} runs`,
+  };
+}
+
 export function computeSessions(balls: BallEvent[], currentDay: number, currentSession: 'Morning' | 'Afternoon' | 'Evening', battingTeam: string, bowlingTeam: string): SessionRecord[] {
   const order: Array<'Morning' | 'Afternoon' | 'Evening'> = ['Morning', 'Afternoon', 'Evening'];
   const grouped = new Map<string, BallEvent[]>();

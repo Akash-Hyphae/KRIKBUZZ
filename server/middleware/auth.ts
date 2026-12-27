@@ -43,13 +43,13 @@ export function signToken(user: { id: string; email: string; name: string; role:
     name: user.name,
     role: user.role,
   };
-  return jwt.sign(payload, env.jwtSecret, { expiresIn: '24h' });
+  return jwt.sign(payload, env.jwtSecret, { algorithm: 'HS256', expiresIn: '24h' });
 }
 
 export function verifyToken(token: string): AuthTokenPayload | null {
   try {
-    const decoded = jwt.verify(token, env.jwtSecret) as AuthTokenPayload;
-    if (!decoded?.sub || !decoded?.role) return null;
+    const decoded = jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] }) as AuthTokenPayload;
+    if (!decoded?.sub || (decoded.role !== 'fan' && decoded.role !== 'admin')) return null;
     return decoded;
   } catch {
     return null;

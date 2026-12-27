@@ -16,27 +16,72 @@ export async function createAppServer(options: { skipVite?: boolean } = {}) {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '100kb' }));
 
+  // Strict origin parser to prevent substring bypasses (e.g. evil-localhost.com)
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (env.allowedOrigins.includes(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      const hostname = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+      if (parsed.protocol === 'https:' && hostname.endsWith('.run.app')) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  // Reject MongoDB operator keys ($...) and dotted/prototype-pollution keys in JSON bodies and query strings
+  const hasUnsafeKey = (value: unknown, depth = 0): boolean => {
+    if (depth > 12 || value === null || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+      return value.some((item) => hasUnsafeKey(item, depth + 1));
+    }
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (
+        key.startsWith('$') ||
+        key.includes('.') ||
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype'
+      ) {
+        return true;
+      }
+      if (hasUnsafeKey((value as Record<string, unknown>)[key], depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // Baseline security headers & origin-aware CORS (never wildcard * with credentials)
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     const origin = req.headers.origin;
-    if (origin) {
-      const allowed =
-        env.allowedOrigins.length === 0 ||
-        env.allowedOrigins.includes(origin) ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1') ||
-        origin.endsWith('.run.app');
-      if (allowed) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      }
+    if (origin && isAllowedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (hasUnsafeKey(req.body) || hasUnsafeKey(req.query)) {
+      res.status(400).json({
+        success: false,
+        status: 400,
+        code: 'INVALID_INPUT',
+        error: 'Request contains disallowed operator or nested key syntax.',
+        timestamp: new Date().toISOString(),
+      });
       return;
     }
     next();

@@ -268,13 +268,26 @@ test('Simulator enforces real cricket laws: wides, no-balls, boundaries, wickets
   assert.equal(wide.match.striker, ns1Before); // rotated on 1 completed run
   assert.equal(wide.match.nonStriker, s1Before);
 
-  // 2. No-ball with wicket forces dismissal type to 'runout' and stays illegal
-  const nb = await recordDelivery(matchId, {
+  // 2a. No-ball with invalid 'bowled' dismissal must NOT record a wicket
+  const nbBowled = await recordDelivery(matchId, {
     extraType: 'noball',
     extras: 1,
     runsOffBat: 0,
     isWicket: true,
     wicketType: 'bowled',
+  });
+  assert.equal(nbBowled.ball.legalBall, false);
+  assert.equal(nbBowled.ball.isWicket, false);
+  assert.equal(nbBowled.ball.wicketType, undefined);
+  assert.equal(nbBowled.ball.oversDisplay, '0.0');
+
+  // 2b. No-ball with valid 'runout' dismissal stays illegal and records the wicket
+  const nb = await recordDelivery(matchId, {
+    extraType: 'noball',
+    extras: 1,
+    runsOffBat: 0,
+    isWicket: true,
+    wicketType: 'runout',
   });
   assert.equal(nb.ball.legalBall, false);
   assert.equal(nb.ball.isWicket, true);

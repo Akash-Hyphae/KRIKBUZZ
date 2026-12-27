@@ -12,11 +12,19 @@ import type { PredictionBucket, PredictionRecord } from '../types/cricket.ts';
  */
 export async function createPrediction(req: AuthedRequest, res: Response): Promise<void> {
   const matchId = String(req.params.id);
-  const { innings: requestedInnings, overNumber, bucket } = req.body as {
+  const { innings: requestedInnings, over, overNumber, bucket } = req.body as {
     innings?: 1 | 2 | 3 | 4;
-    overNumber: number;
+    over?: number;
+    overNumber?: number;
     bucket: PredictionBucket;
   };
+  if (over !== undefined && overNumber !== undefined && over !== overNumber) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Conflicting values supplied for over and overNumber.');
+  }
+  const targetOver = overNumber ?? over;
+  if (typeof targetOver !== 'number' || !Number.isInteger(targetOver) || targetOver < 1 || targetOver > 450) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'A valid integer over number (over or overNumber) is required.');
+  }
   const user = req.user!;
 
   const pred = await withMatchLock(matchId, async () => {
@@ -33,19 +41,20 @@ export async function createPrediction(req: AuthedRequest, res: Response): Promi
     }
 
     const targetInnings = (requestedInnings ?? match.currentInnings) as 1 | 2 | 3 | 4;
+    const cycle = match.simulationCycle || 1;
 
     // Server-authoritative lock check: closed once the over has started or the innings moved past it.
     const inningsClosed = targetInnings < match.currentInnings;
     const overAlreadyStarted =
       targetInnings === match.currentInnings &&
-      (overNumber < match.currentOverNumber ||
-        (overNumber === match.currentOverNumber && match.currentOverStarted));
+      (targetOver < match.currentOverNumber ||
+        (targetOver === match.currentOverNumber && match.currentOverStarted));
 
     if (inningsClosed || overAlreadyStarted) {
       throw new AppError(
         409,
         'PREDICTION_LOCKED',
-        `Predictions for Innings ${targetInnings}, Over ${overNumber} are locked because the over has already started.`
+        `Predictions for Innings ${targetInnings}, Over ${targetOver} are locked because the over has already started.`
       );
     }
 
@@ -55,10 +64,11 @@ export async function createPrediction(req: AuthedRequest, res: Response): Promi
       innings: targetInnings,
       userId: user.sub,
       userName: user.name,
-      overNumber,
+      overNumber: targetOver,
       bucket,
       status: 'pending',
       pointsAwarded: 0,
+      simulationCycle: cycle,
       createdAt: new Date().toISOString(),
     };
 
@@ -69,7 +79,7 @@ export async function createPrediction(req: AuthedRequest, res: Response): Promi
         throw new AppError(
           409,
           'DUPLICATE_PREDICTION',
-          `You have already locked in a prediction for Innings ${targetInnings}, Over ${overNumber}.`
+          `You have already locked in a prediction for Innings ${targetInnings}, Over ${targetOver}.`
         );
       }
       throw err;

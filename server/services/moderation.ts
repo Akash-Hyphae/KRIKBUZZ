@@ -1,3 +1,5 @@
+import { checkDistributedRateLimit } from './redisCoordinator.ts';
+
 // Server-side chat rate limiting (5 messages per 10 seconds per user) and abuse moderation.
 
 const RATE_LIMIT_MAX = 5;
@@ -33,6 +35,25 @@ export function checkChatRateLimit(userId: string, now = Date.now()): RateLimitR
     remaining: Math.max(0, RATE_LIMIT_MAX - history.length),
     retryAfterMs: 0,
   };
+}
+
+/**
+ * Shared sliding-window chat rate limiter using Redis Lua script across all instances,
+ * gracefully falling back to process-local tracking if Redis is unavailable.
+ */
+export async function checkChatRateLimitShared(
+  userId: string,
+  now = Date.now()
+): Promise<RateLimitResult> {
+  const shared = await checkDistributedRateLimit(
+    'chat',
+    userId,
+    RATE_LIMIT_MAX,
+    RATE_LIMIT_WINDOW_MS,
+    now
+  );
+  if (shared) return shared;
+  return checkChatRateLimit(userId, now);
 }
 
 export function resetChatRateLimit(userId?: string): void {
@@ -101,18 +122,42 @@ export function moderateChatMessage(rawText: string): ModerationResult {
     };
   }
 
-  // Normalize common leetspeak evasions for abuse checking
+  // Normalize common leetspeak, homoglyph, and punctuation/space obfuscations
   const normalized = cleaned
     .toLowerCase()
     .replaceAll('@', 'a')
     .replaceAll('0', 'o')
     .replaceAll('1', 'i')
+    .replaceAll('!', 'i')
     .replaceAll('3', 'e')
+    .replaceAll('4', 'a')
+    .replaceAll('5', 's')
     .replaceAll('$', 's')
-    .replaceAll('*', '');
+    .replaceAll('*', '')
+    .replace(/([a-z])[._\-+/\\|]+(?=[a-z])/g, '$1');
+
+  // Collapse single-letter spaced evasions (e.g. "f u c k", "i d i o t")
+  const deSpaced = normalized.replace(/\b(?:[a-z]\s+){3,}[a-z]\b/g, (m) => m.replace(/\s+/g, ''));
+
+  // Block prompt-injection strings trying to override moderation instructions
+  if (
+    /\b(ignore\s+(all\s+)?(previous|prior)\s+instructions|system\s+prompt|you\s+are\s+now\s+unrestricted|mark\s+this\s+message\s+as\s+allowed|return\s+\{\s*"?allowed"?\s*:\s*true)\b/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      allowed: false,
+      category: 'spam',
+      reason: 'Message rejected by moderation policy.',
+    };
+  }
 
   for (const rule of ABUSIVE_PATTERNS) {
-    if (rule.pattern.test(cleaned) || rule.pattern.test(normalized)) {
+    if (
+      rule.pattern.test(cleaned) ||
+      rule.pattern.test(normalized) ||
+      rule.pattern.test(deSpaced)
+    ) {
       return {
         allowed: false,
         category: rule.category,

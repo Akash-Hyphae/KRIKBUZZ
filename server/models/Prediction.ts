@@ -21,6 +21,7 @@ const PredictionSchema = new Schema(
     resultLabel: { type: String },
     createdAt: { type: String, required: true },
     scoredAt: { type: String },
+    simulationCycle: { type: Number, default: 1, min: 1 },
   },
   { versionKey: false }
 );

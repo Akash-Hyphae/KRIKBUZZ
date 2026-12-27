@@ -1,8 +1,42 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldBan } from 'lucide-react';
+import { RefreshCw, ShieldBan } from 'lucide-react';
+import { SportScoreAttribution } from '../components/SportScoreAttribution.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { formatUpdatedAgo } from '../lib/formatters.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
-import type { AuditLogRecord, ChatReportRecord } from '../types.ts';
+import type {
+  AuditLogRecord,
+  ChatReportRecord,
+  CricketCacheMetrics,
+  ProviderMetricsSnapshot,
+} from '../types.ts';
+
+interface AdminProvidersResponse {
+  activeProvider: string;
+  primaryProvider: string;
+  fallbackProvider: string;
+  fallbackEnabled: boolean;
+  status: string;
+  message: string;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  nextSyncAt: string | null;
+  currentIntervalMs: number;
+  realMatchCount: number;
+  liveRealMatchCount: number;
+  seriesCount: number;
+  usingCachedData: boolean;
+  activeViewedMatches: number;
+  cache: CricketCacheMetrics;
+  providers: {
+    primary: ProviderMetricsSnapshot;
+    fallback: ProviderMetricsSnapshot;
+  };
+  infrastructure: {
+    mongodb: { mode: string; healthy: boolean };
+    redis: { adapter: string; coordinator: string };
+  };
+}
 
 interface AdminAuditResponse {
   userCount: number;
@@ -24,6 +58,7 @@ export const AdminPage: React.FC = () => {
   const { selectedMatchId, authToken, user, openAuth, health, apiStatus, syncingReal, syncRealData, loadAllMatchData } = useMatchStore();
   const simMatchId = selectedMatchId || 'demo';
   const [audit, setAudit] = useState<AdminAuditResponse | null>(null);
+  const [providersInfo, setProvidersInfo] = useState<AdminProvidersResponse | null>(null);
   const [reports, setReports] = useState<ChatReportRecord[]>([]);
   const [intervalMs, setIntervalMs] = useState(health?.simulator.intervalMs || 2600);
   const [customRuns, setCustomRuns] = useState(4);
@@ -32,23 +67,62 @@ export const AdminPage: React.FC = () => {
   const [customNote, setCustomNote] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [providerBusy, setProviderBusy] = useState(false);
 
   const isAdmin = user?.role === 'admin';
 
   const loadAdminData = async () => {
     if (!authToken || !isAdmin) return;
     try {
-      const [auditRes, reportRes] = await Promise.all([
+      const [auditRes, reportRes, provRes] = await Promise.all([
         apiRequest<AdminAuditResponse>('/api/admin/audit', {}, authToken),
         apiRequest<{ reports: ChatReportRecord[] }>('/api/admin/reports', {}, authToken).catch(() => ({
           reports: [] as ChatReportRecord[],
         })),
+        apiRequest<AdminProvidersResponse>('/api/admin/providers', {}, authToken).catch(() => null),
       ]);
       setAudit(auditRes);
       setReports(reportRes.reports || []);
+      if (provRes) setProvidersInfo(provRes);
       setIntervalMs(auditRes.simulator.intervalMs);
     } catch (err) {
       setStatusMsg({ type: 'err', text: (err as Error).message });
+    }
+  };
+
+  const toggleFallback = async () => {
+    if (!authToken || !providersInfo) return;
+    setProviderBusy(true);
+    setStatusMsg(null);
+    try {
+      const next = !providersInfo.fallbackEnabled;
+      await apiRequest(
+        '/api/admin/providers/config',
+        { method: 'PATCH', body: JSON.stringify({ fallbackEnabled: next }) },
+        authToken
+      );
+      setStatusMsg({ type: 'ok', text: `Fallback provider ${next ? 'enabled' : 'disabled'}.` });
+      await loadAdminData();
+    } catch (err) {
+      setStatusMsg({ type: 'err', text: (err as Error).message });
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+  const triggerProviderSync = async () => {
+    if (!authToken) return;
+    setProviderBusy(true);
+    setStatusMsg(null);
+    try {
+      await apiRequest('/api/admin/providers/sync', { method: 'POST' }, authToken);
+      setStatusMsg({ type: 'ok', text: 'Triggered rate-limited real-world cricket feed sync.' });
+      await loadAdminData();
+      await syncRealData();
+    } catch (err) {
+      setStatusMsg({ type: 'err', text: (err as Error).message });
+    } finally {
+      setProviderBusy(false);
     }
   };
 
@@ -225,27 +299,152 @@ export const AdminPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Real-World Cricket API Status */}
-      <section className="bg-[#FFFFFF] border border-[#DCD6C8] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-xs font-semibold text-[#16211C]">
-            Real-World Cricket API Status:{' '}
-            <span className={apiStatus?.status === 'ok' ? 'text-[#173F32]' : 'text-[#A52B32]'}>
-              {apiStatus?.status || 'unknown'}
-            </span>
-          </p>
-          <p className="text-xs text-[#56635B]">
-            {apiStatus?.message || 'Status unavailable.'}
-          </p>
+      {/* Real-World Cricket Provider Monitoring Dashboard */}
+      <section className="bg-[#FFFFFF] border border-[#DCD6C8] overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#DCD6C8] bg-[#F7F5EF] flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="font-sans text-sm font-semibold text-[#16211C]">
+              Cricket API Monitoring &amp; Quota Control
+            </h2>
+            <p className="text-[11px] text-[#56635B]">
+              Active: <span className="font-mono-tabular font-semibold text-[#173F32]">{providersInfo?.activeProvider || apiStatus?.provider || 'sportscore'}</span>
+              {' · '}Status: <span className={providersInfo?.status === 'ok' ? 'text-[#173F32] font-semibold' : 'text-[#A52B32] font-semibold'}>{providersInfo?.status || apiStatus?.status || 'unknown'}</span>
+              {' · '}Live matches: <span className="font-mono-tabular">{providersInfo?.liveRealMatchCount ?? apiStatus?.liveRealMatchCount ?? 0}</span>
+              {' · '}<SportScoreAttribution compact />
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={providerBusy || !providersInfo}
+              onClick={() => void toggleFallback()}
+              className="h-9 px-3 border border-[#DCD6C8] bg-[#FFFFFF] hover:border-[#173F32] text-xs font-medium text-[#202923] cursor-pointer disabled:opacity-50"
+            >
+              Fallback: {providersInfo?.fallbackEnabled ? 'Enabled' : 'Disabled'}
+            </button>
+            <button
+              type="button"
+              disabled={providerBusy || syncingReal}
+              onClick={() => void triggerProviderSync()}
+              className="h-9 px-4 bg-[#173F32] hover:bg-[#102D25] text-[#F7F5EF] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${providerBusy || syncingReal ? 'animate-spin' : ''}`} />
+              {providerBusy || syncingReal ? 'Syncing...' : 'Sync Real Feed'}
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          disabled={syncingReal}
-          onClick={() => void syncRealData()}
-          className="h-9 px-4 border border-[#173F32] text-[#173F32] hover:bg-[#EEEAE0] text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          {syncingReal ? 'Syncing...' : 'Sync Real Feed'}
-        </button>
+
+        <div className="p-6 space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="p-3.5 bg-[#F7F5EF] border border-[#DCD6C8]">
+              <p className="text-[#56635B]">Cache Hit Rate</p>
+              <p className="font-mono-tabular text-xl font-semibold text-[#173F32] mt-1">
+                {providersInfo?.cache.hitRatePct ?? 0}%
+              </p>
+              <p className="text-[10px] text-[#56635B] mt-0.5">
+                {providersInfo?.cache.hits ?? 0} hits / {providersInfo?.cache.misses ?? 0} misses · {providersInfo?.cache.coalescedRequests ?? 0} coalesced
+              </p>
+            </div>
+            <div className="p-3.5 bg-[#F7F5EF] border border-[#DCD6C8]">
+              <p className="text-[#56635B]">Last Sync</p>
+              <p className="font-mono-tabular text-sm font-semibold text-[#16211C] mt-1">
+                {providersInfo?.lastSuccessAt ? formatUpdatedAgo(providersInfo.lastSuccessAt) : 'Not synced'}
+              </p>
+              <p className="text-[10px] text-[#56635B] mt-0.5">
+                Next: {providersInfo?.nextSyncAt ? new Date(providersInfo.nextSyncAt).toLocaleTimeString() : '—'}
+              </p>
+            </div>
+            <div className="p-3.5 bg-[#F7F5EF] border border-[#DCD6C8]">
+              <p className="text-[#56635B]">MongoDB &amp; Redis</p>
+              <p className="font-mono-tabular text-sm font-semibold text-[#16211C] mt-1">
+                {providersInfo?.infrastructure.mongodb.mode || audit?.storageMode || '—'}
+              </p>
+              <p className="text-[10px] text-[#56635B] mt-0.5">
+                Redis: {providersInfo?.infrastructure.redis.coordinator || audit?.redisAdapter || 'standalone'}
+              </p>
+            </div>
+            <div className="p-3.5 bg-[#F7F5EF] border border-[#DCD6C8]">
+              <p className="text-[#56635B]">Active Viewed Matches</p>
+              <p className="font-mono-tabular text-xl font-semibold text-[#16211C] mt-1">
+                {providersInfo?.activeViewedMatches ?? 0}
+              </p>
+              <p className="text-[10px] text-[#56635B] mt-0.5">
+                Poll interval: {Math.round((providersInfo?.currentIntervalMs || 60000) / 1000)}s
+              </p>
+            </div>
+          </div>
+
+          {providersInfo?.providers && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {[providersInfo.providers.primary, providersInfo.providers.fallback].map((p) => (
+                <div key={p.id} className="border border-[#DCD6C8] p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-[#16211C]">
+                        {p.name}{' '}
+                        <span className="text-[10px] uppercase tracking-wider text-[#777C76]">
+                          ({p.role})
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#56635B] mt-0.5">{p.message}</p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        p.status === 'ok'
+                          ? 'bg-[#173F32] text-[#F7F5EF]'
+                          : 'bg-[#A52B32]/15 text-[#A52B32]'
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                  </div>
+
+                  <dl className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#EEEAE0] font-mono-tabular">
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">Local requests today</dt>
+                      <dd className="font-semibold text-[#16211C]">{p.localRequestsToday}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">
+                        Remaining ({p.quotaSource === 'provider_confirmed' ? 'Confirmed' : 'Local Est.'})
+                      </dt>
+                      <dd className="font-semibold text-[#173F32]">
+                        {p.remainingBudget !== null ? p.remainingBudget : p.providerCreditsLeft ?? 'N/A'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">Avg / Last latency</dt>
+                      <dd className="font-semibold text-[#16211C]">
+                        {p.avgLatencyMs !== null ? `${p.avgLatencyMs}ms` : '—'} /{' '}
+                        {p.lastLatencyMs !== null ? `${p.lastLatencyMs}ms` : '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">Failed / 429s</dt>
+                      <dd className="font-semibold text-[#A52B32]">
+                        {p.failedRequests} / {p.rateLimitErrors}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">Circuit breaker</dt>
+                      <dd className="font-semibold text-[#16211C] uppercase">{p.circuitState}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[10px] text-[#56635B] font-sans">Confirmed quota</dt>
+                      <dd className="font-semibold text-[#16211C]">
+                        {p.providerConfirmedHitsToday !== null
+                          ? `${p.providerConfirmedHitsToday}/${p.providerConfirmedLimit ?? '?'}`
+                          : p.providerCreditsLeft !== null
+                            ? `${p.providerCreditsLeft} credits`
+                            : 'Not reported'}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Simulator Pace & Manual Ball Injector */}

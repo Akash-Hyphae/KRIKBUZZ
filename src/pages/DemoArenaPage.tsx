@@ -119,7 +119,7 @@ export const DemoArenaPage: React.FC<{
         </div>
 
         <p className="text-xs text-[#6F5328] leading-relaxed">
-          This is a simulated cricket match created for demonstration and testing purposes. Scores, deliveries, predictions and match events do not represent an actual live cricket match.
+          This is a simulated cricket match created for demonstration and testing purposes. Scores, deliveries, predictions and match events do not represent an actual live cricket match. Simulated push notifications are disabled by default and require explicit opt-in under Profile.
         </p>
       </section>
 

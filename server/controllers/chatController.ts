@@ -5,7 +5,7 @@ import type { AuthedRequest } from '../middleware/auth.ts';
 import { AppError } from '../middleware/errorHandler.ts';
 import { runFullChatModeration } from '../services/ai/index.ts';
 import {
-  checkChatRateLimit,
+  checkChatRateLimitShared,
   sanitizeChatMessage,
 } from '../services/moderation.ts';
 import { broadcastToMatch } from '../services/socket.ts';
@@ -39,8 +39,8 @@ export async function postChatMessage(req: AuthedRequest, res: Response): Promis
     );
   }
 
-  // 2. Server-side sliding-window rate limit (5 messages per 10 seconds per user)
-  const rate = checkChatRateLimit(user.sub);
+  // 2. Shared server-side sliding-window rate limit (5 messages per 10 seconds per user)
+  const rate = await checkChatRateLimitShared(user.sub);
   if (!rate.allowed) {
     await db.logAudit({
       type: 'rate_limit',

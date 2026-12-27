@@ -45,22 +45,47 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/push-sw.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/matches(\/[^/]+(\/(innings|players|analytics))?)?$/i,
+              // Strict matcher: only same-origin, public, read-only GET match/scorecard/metadata routes.
+              // Explicitly excludes auth tokens, private chat, predictions, AI ask, push, and admin routes.
+              urlPattern: ({ url, request, sameOrigin }) => {
+                if (!sameOrigin || request.method !== 'GET') return false;
+                if (request.headers.has('authorization')) return false;
+                const p = url.pathname;
+                if (
+                  p.startsWith('/api/auth') ||
+                  p.startsWith('/api/admin') ||
+                  p.startsWith('/api/push') ||
+                  p.startsWith('/api/health') ||
+                  p.includes('/chat') ||
+                  p.includes('/predictions') ||
+                  p.includes('/ask') ||
+                  p.includes('/analyst') ||
+                  p.includes('/summary') ||
+                  p.includes('/notifications') ||
+                  p.includes('/simulate') ||
+                  p.includes('/leaderboard')
+                ) {
+                  return false;
+                }
+                if (p === '/api/matches/real' || p === '/api/series') return true;
+                return /^\/api\/matches\/[a-zA-Z0-9_-]+(\/(innings|players|analytics))?$/.test(p);
+              },
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'krikbuzz-scorecard-cache',
                 networkTimeoutSeconds: 3,
                 expiration: {
-                  maxEntries: 40,
+                  maxEntries: 50,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },

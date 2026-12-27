@@ -54,6 +54,7 @@ const BallSchema = new Schema(
     },
     commentary: { type: String, required: true },
     commentarySource: { type: String, enum: ['engine', 'gemini', 'provider'], default: 'engine' },
+    simulationCycle: { type: Number, default: 1, min: 1 },
     externalBallId: { type: String, default: undefined },
     hasCoordinates: { type: Boolean, default: false },
     timestamp: { type: String, required: true },

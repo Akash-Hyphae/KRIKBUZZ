@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Flag, Send, ShieldBan, Volume2, VolumeX } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
+import { useOnlineStatus } from '../hooks/usePWA.ts';
 import { useMatchStore } from '../store/useMatchStore.ts';
 import { EmptyState } from '../components/ui/StateViews.tsx';
 import type { ChatMessageRecord, ChatMuteRecord } from '../types.ts';
@@ -13,6 +14,7 @@ const REPORT_REASONS: Array<{ value: 'abuse' | 'spam' | 'harassment' | 'off_topi
 ];
 
 export const FanChatPage: React.FC = () => {
+  const isOnline = useOnlineStatus();
   const {
     selectedMatchId,
     messages,
@@ -39,6 +41,10 @@ export const FanChatPage: React.FC = () => {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOnline) {
+      setFeedback({ type: 'warning', text: 'You are offline. Chat resumes when reconnected.' });
+      return;
+    }
     if (!authToken) {
       openAuth('login');
       return;
@@ -275,16 +281,19 @@ export const FanChatPage: React.FC = () => {
               <input
                 type="text"
                 value={chatInput}
+                disabled={!isOnline}
                 onChange={(e) => setChatInput(e.target.value)}
                 maxLength={400}
-                placeholder="Share a thoughtful note on the match..."
+                placeholder={
+                  isOnline ? 'Share a thoughtful note on the match...' : 'Offline — chat disabled'
+                }
                 aria-label="Chat message"
-                className="flex-1 h-11 px-3.5 bg-[#F7F5EF] border border-[#DCD6C8] text-sm text-[#16211C] focus:outline-none focus:border-[#173F32]"
+                className="flex-1 h-11 px-3.5 bg-[#F7F5EF] border border-[#DCD6C8] text-sm text-[#16211C] focus:outline-none focus:border-[#173F32] disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={sending || !chatInput.trim()}
-                className="h-11 px-5 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-50 text-[#F7F5EF] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={!isOnline || sending || !chatInput.trim()}
+                className="h-11 px-5 bg-[#173F32] hover:bg-[#102D25] disabled:opacity-50 disabled:cursor-not-allowed text-[#F7F5EF] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 {sending ? 'Sending...' : 'Send'}

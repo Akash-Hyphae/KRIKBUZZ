@@ -31,6 +31,7 @@ services:
       SIMULATOR_INTERVAL_MS: "2600"
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CRICKET_API_KEY: ${CRICKET_API_KEY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.live}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     depends_on:
@@ -47,9 +48,11 @@ services:
       INSTANCE_ID: app-2
       MONGODB_URI: mongodb://mongo:27017/krikbuzz
       REDIS_URL: redis://redis:6379
-      SIMULATOR_ENABLED: "false"
+      SIMULATOR_ENABLED: "true"
+      SIMULATOR_INTERVAL_MS: "2600"
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CRICKET_API_KEY: ${CRICKET_API_KEY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.live}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     depends_on:

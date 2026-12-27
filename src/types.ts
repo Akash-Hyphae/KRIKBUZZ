@@ -7,6 +7,8 @@ export type {
   ChatMuteRecord,
   ChatReportRecord,
   CricketApiStatus,
+  CricketCacheMetrics,
+  CricketProviderId,
   DataFreshness,
   FallOfWicket,
   FanPulseState,
@@ -28,11 +30,16 @@ export type {
   PlayingXITeam,
   PredictionBucket,
   PredictionRecord,
+  ProviderIds,
+  ProviderInningsRaw,
+  ProviderMetricsSnapshot,
   ProviderScoreItem,
   ProviderTeamInfo,
   SafeUser,
   SeriesRecord,
   SessionRecord,
+  SportScoreSearchResult,
+  SportScoreTeamResult,
   UserRole,
 } from '../server/types/cricket.ts';
 
@@ -86,6 +93,20 @@ export interface MatchListItem {
   source: import('../server/types/cricket.ts').MatchSource;
   provider: string;
   externalMatchId: string | null;
+  providerIds?: import('../server/types/cricket.ts').ProviderIds;
+  slug?: string | null;
+  homeLogo?: string | null;
+  awayLogo?: string | null;
+  homeSlug?: string | null;
+  awaySlug?: string | null;
+  competitionLogo?: string | null;
+  competitionSlug?: string | null;
+  country?: string | null;
+  coverageMlive?: boolean;
+  liveMinute?: string | null;
+  winner?: string | null;
+  homeInningsRaw?: import('../server/types/cricket.ts').ProviderInningsRaw[];
+  awayInningsRaw?: import('../server/types/cricket.ts').ProviderInningsRaw[];
   lastSyncedAt: string | null;
   dataFreshness: import('../server/types/cricket.ts').DataFreshness;
   teamInfo?: import('../server/types/cricket.ts').ProviderTeamInfo[];

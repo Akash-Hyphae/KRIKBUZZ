@@ -38,8 +38,22 @@ const MatchSchema = new Schema(
     resultText: { type: String, default: null },
     isDemo: { type: Boolean, default: false, index: true },
     source: { type: String, enum: ['real', 'simulation'], default: 'real', index: true },
-    provider: { type: String, default: 'cricketdata', index: true },
+    provider: { type: String, default: 'sportscore', index: true },
     externalMatchId: { type: String, default: null, index: true },
+    providerIds: { type: Schema.Types.Mixed, default: {} },
+    slug: { type: String, default: null, index: true },
+    homeLogo: { type: String, default: null },
+    awayLogo: { type: String, default: null },
+    homeSlug: { type: String, default: null },
+    awaySlug: { type: String, default: null },
+    competitionLogo: { type: String, default: null },
+    competitionSlug: { type: String, default: null },
+    country: { type: String, default: null },
+    coverageMlive: { type: Boolean, default: false },
+    liveMinute: { type: String, default: null },
+    winner: { type: String, default: null },
+    homeInningsRaw: { type: [Schema.Types.Mixed], default: [] },
+    awayInningsRaw: { type: [Schema.Types.Mixed], default: [] },
     lastSyncedAt: { type: String, default: null },
     dataFreshness: {
       type: String,
@@ -69,6 +83,7 @@ const MatchSchema = new Schema(
     totalLegalBallsCurrent: { type: Number, default: 0, min: 0 },
     currentOverNumber: { type: Number, default: 1, min: 1 },
     currentOverStarted: { type: Boolean, default: false },
+    simulationCycle: { type: Number, default: 1, min: 1 },
     pitchNotes: { type: String, default: '' },
     inningsHistory: { type: [Schema.Types.Mixed], default: [] },
     updatedAt: { type: String, required: true },
@@ -80,5 +95,7 @@ MatchSchema.index({ source: 1, status: 1, updatedAt: -1 });
 MatchSchema.index({ source: 1, detailedStatus: 1, dateTimeGMT: 1 });
 MatchSchema.index({ format: 1, status: 1 });
 MatchSchema.index({ provider: 1, externalMatchId: 1 }, { sparse: true });
+MatchSchema.index({ 'providerIds.sportscore': 1 }, { sparse: true });
+MatchSchema.index({ 'providerIds.cricketdata': 1 }, { sparse: true });
 
 export const MatchModel = mongoose.models.Match || mongoose.model('Match', MatchSchema);

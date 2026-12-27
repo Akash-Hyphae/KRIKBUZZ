@@ -12,6 +12,14 @@ import {
 import { AppError } from '../middleware/errorHandler.ts';
 import type { UserRecord } from '../types/cricket.ts';
 
+function timingSafeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+let setupAdminPromise: Promise<UserRecord> | null = null;
+
 export async function getSetupStatus(_req: Request, res: Response): Promise<void> {
   const adminCount = await db.countAdmins();
   res.json({
@@ -31,12 +39,11 @@ export async function setupAdmin(req: Request, res: Response): Promise<void> {
     );
   }
 
-  const existingAdmins = await db.countAdmins();
-  if (existingAdmins > 0) {
+  if (setupAdminPromise) {
     throw new AppError(
       409,
       'ADMIN_ALREADY_CLAIMED',
-      'Administrator account has already been claimed. Please sign in.'
+      'Administrator account setup is already in progress.'
     );
   }
 
@@ -45,23 +52,44 @@ export async function setupAdmin(req: Request, res: Response): Promise<void> {
     email: string;
     password: string;
   };
-  const passwordHash = await hashPassword(password);
-  const adminUser: UserRecord = {
-    id: `admin-${crypto.randomUUID()}`,
-    name,
-    email: email.toLowerCase(),
-    passwordHash,
-    role: 'admin',
-    favoriteTeam: 'Match Referee',
-    createdAt: new Date().toISOString(),
+
+  const runSetup = async (): Promise<UserRecord> => {
+    const existingAdmins = await db.countAdmins();
+    if (existingAdmins > 0) {
+      throw new AppError(
+        409,
+        'ADMIN_ALREADY_CLAIMED',
+        'Administrator account has already been claimed. Please sign in.'
+      );
+    }
+
+    const passwordHash = await hashPassword(password);
+    const adminUser: UserRecord = {
+      id: `admin-${crypto.randomUUID()}`,
+      name,
+      email: email.toLowerCase(),
+      passwordHash,
+      role: 'admin',
+      favoriteTeam: 'Match Referee',
+      createdAt: new Date().toISOString(),
+    };
+
+    await db.createUser(adminUser);
+    await db.logAudit({
+      type: 'admin_setup',
+      actor: adminUser.email,
+      detail: 'First-run administrator account claimed and locked.',
+    });
+    return adminUser;
   };
 
-  await db.createUser(adminUser);
-  await db.logAudit({
-    type: 'admin_setup',
-    actor: adminUser.email,
-    detail: 'First-run administrator account claimed and locked.',
-  });
+  setupAdminPromise = runSetup();
+  let adminUser: UserRecord;
+  try {
+    adminUser = await setupAdminPromise;
+  } finally {
+    setupAdminPromise = null;
+  }
 
   const token = signToken(adminUser);
   res.status(201).json({ success: true, token, user: sanitizeUser(adminUser) });
@@ -109,8 +137,11 @@ export async function login(req: Request, res: Response): Promise<void> {
   const normalizedEmail = email.toLowerCase();
 
   if (env.adminPassword) {
-    const targetEmail = env.adminEmail || 'admin@krikbuzz.live';
-    if (normalizedEmail === targetEmail && password === env.adminPassword) {
+    const targetEmail = (env.adminEmail || 'admin@krikbuzz.live').toLowerCase();
+    if (
+      timingSafeEqualString(normalizedEmail, targetEmail) &&
+      timingSafeEqualString(password, env.adminPassword)
+    ) {
       const adminProfile: UserRecord = {
         id: 'env-admin',
         name: 'Match Administrator',

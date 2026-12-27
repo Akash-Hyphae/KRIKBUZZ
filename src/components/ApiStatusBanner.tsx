@@ -12,6 +12,7 @@ export const ApiStatusBanner: React.FC<{
 
   const isMissingKey = status.status === 'missing_key';
   const isRateLimited = status.status === 'rate_limited';
+  const providerLabel = status.provider === 'sportscore' ? 'SportScore' : 'CricketData';
 
   return (
     <div
@@ -23,10 +24,10 @@ export const ApiStatusBanner: React.FC<{
         <div className="space-y-1">
           <p className="text-sm font-semibold text-[#202923]">
             {isMissingKey
-              ? 'Real-World Cricket API Key Required'
+              ? `${providerLabel} API Key Required`
               : isRateLimited
-                ? 'Cricket Data API Rate Limit Reached'
-                : 'Live Cricket Data Feed Temporarily Unavailable'}
+                ? `${providerLabel} Rate Limit Reached`
+                : `${providerLabel} Feed Temporarily Unavailable`}
           </p>
           <p className="text-xs text-[#777C76] leading-relaxed">
             {status.message}
@@ -49,3 +50,4 @@ export const ApiStatusBanner: React.FC<{
     </div>
   );
 };
+
